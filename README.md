@@ -31,7 +31,7 @@ python teams.py scheduler
 
 ## 配置路由
 
-默认路由在派发前查询当前 Codex 账户额度，使用 gpt-6.2-sol。接收台默认也使用该模型。配置文件在 Herdr App 的 data/herdr-teams/config.json。顶层 intakeArgv 指定接收台启动命令，defaults 存放 pools、routes 等团队默认值，projects 以原生 Space ID 为键提供覆盖。team.create 的 config 可覆盖本团队设置。创建团队时保存快照，覆盖以顶层键为单位。配置中的文件和程序路径推荐使用绝对路径。
+全新安装时，Codex 池直接读取当前账户额度，使用 gpt-6.2-sol。Pi、CodeBuddy 和 Antigravity 的路由已预置，在各自的额度源接通后可参与派发。默认的 company-quota.json 和 antigravity-quota.json 使用 account 窗口，替换为实际账户的授权查询即可。Pi 和 CodeBuddy 默认指向同一公司额度池，若实际账户不同应分别配置。接收台默认也使用该模型。配置文件在 Herdr App 的 data/herdr-teams/config.json。顶层 intakeArgv 指定接收台启动命令，defaults 存放 pools、routes 等团队默认值，projects 以原生 Space ID 为键提供覆盖。team.create 的 config 可覆盖本团队设置。创建团队时保存快照，覆盖以顶层键为单位。配置中的文件和程序路径推荐使用绝对路径。
 
 [额度来源、窗口和候选排序](QUOTAS.md) · [离线测试配置样例](config.example.json)
 

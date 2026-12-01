@@ -35,14 +35,23 @@ if (Test-Path $TemplatesSrc) {
     $TemplatesDst = Join-Path $DataDest "templates"
     New-Item -ItemType Directory -Force -Path $TemplatesDst | Out-Null
     Get-ChildItem -Path $TemplatesSrc -File | ForEach-Object {
-        Copy-Item -Force $_.FullName (Join-Path $TemplatesDst $_.Name)
+        $target = Join-Path $TemplatesDst $_.Name
+        if (-not (Test-Path -LiteralPath $target)) {
+            Copy-Item -LiteralPath $_.FullName -Destination $target
+        }
     }
 }
 
 $configPath = Join-Path $DataDest "config.json"
 if (-not (Test-Path -LiteralPath $configPath)) {
-    $defaults = python (Join-Path $DataDest "teams.py") settings.defaults
-    if ($LASTEXITCODE -ne 0) { throw "Unable to initialize Teams settings" }
+    $previousAppHome = $env:HERDR_APP_HOME
+    try {
+        $env:HERDR_APP_HOME = $HerdrHome
+        $defaults = python (Join-Path $DataDest "teams.py") settings.defaults
+        if ($LASTEXITCODE -ne 0) { throw "Unable to initialize Teams settings" }
+    } finally {
+        $env:HERDR_APP_HOME = $previousAppHome
+    }
     $defaults | ConvertFrom-Json | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 -LiteralPath $configPath
 }
 

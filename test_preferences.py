@@ -1,5 +1,9 @@
 import datetime as dt
 import unittest
+import tempfile
+from pathlib import Path
+import sqlite3
+from switch_budget import snapshot
 
 import quotas
 from official_quota import codex_windows, gemini_windows
@@ -33,3 +37,20 @@ class PreferenceTests(unittest.TestCase):
         self.assertEqual(codex_windows({"rateLimits":{"primary":{"usedPercent":30},"secondary":{"usedPercent":80}}})["eligible"]["remaining"],20)
         self.assertEqual(gemini_windows({"buckets":[{"modelId":"m","remainingFraction":0.2}]})["m/REQUESTS"]["remaining"],20)
 
+
+
+class SwitchBudgetTest(unittest.TestCase):
+    def test_aggregate_only_the_selected_provider_and_window(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "switch.db"
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE proxy_request_logs(provider_id TEXT, created_at INTEGER)")
+            now = 1800000000
+            db.executemany("INSERT INTO proxy_request_logs VALUES(?,?)",
+                           [("a",now),("a",now*1000),("a",now-3601),("b",now)])
+            db.commit()
+            db.close()
+            result = snapshot(path,"a",10,1,now)
+            self.assertEqual(result["windows"]["local_requests"]["remaining"],8)
+            with self.assertRaises(ValueError):
+                snapshot(path,"absent",10,1,now)

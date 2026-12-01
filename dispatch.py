@@ -53,6 +53,8 @@ def _transaction(database_path):
                 PRIMARY KEY (team, race)
             )
         """)
+        db.execute("CREATE TABLE IF NOT EXISTS paused_teams (team TEXT PRIMARY KEY REFERENCES teams(id))")
+        db.execute("CREATE TABLE IF NOT EXISTS dispatch_waits (team TEXT, node TEXT, reason TEXT, PRIMARY KEY(team,node))")
         yield db
 
 
@@ -244,6 +246,8 @@ def dispatch(database_path, payload):
             SELECT * FROM dispatch_attempts WHERE team = ? AND node = ? AND active = 1
         """, (team_id, node_id)).fetchone()
         if run is None:
+            if db.execute("SELECT 1 FROM paused_teams WHERE team=?", (team_id,)).fetchone():
+                raise ValueError("team paused")
             if abandon is not None:
                 raise ValueError("no active attempt to abandon")
             if db.execute(_UPSTREAM_PENDING.format(team="?"), (team_id,)).fetchone():
@@ -317,7 +321,7 @@ def _tick(database_path, stopping):
     with _transaction(database_path) as db:
         ready = db.execute(f"""
             SELECT team, id FROM nodes
-            WHERE status = 'ready'
+            WHERE status = 'ready' AND team NOT IN (SELECT team FROM paused_teams)
               AND NOT EXISTS ({_UPSTREAM_PENDING.format(team='nodes.team')})
               AND NOT EXISTS (
                   SELECT 1 FROM dispatch_attempts AS active
@@ -332,6 +336,10 @@ def _tick(database_path, stopping):
         try:
             results["dispatched"].append(dispatch(database_path, payload))
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+            with _transaction(database_path) as db:
+                db.execute("""INSERT INTO dispatch_waits VALUES(?,?,?) ON CONFLICT(team,node)
+                              DO UPDATE SET reason=excluded.reason WHERE reason != excluded.reason""",
+                           (team,node,str(error)))
             results["errors"].append(dict(payload, error=str(error)))
     return results
 

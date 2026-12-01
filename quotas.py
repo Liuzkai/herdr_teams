@@ -466,7 +466,16 @@ def select_route(config: Any, role: str, difficulty: str, occupied: Mapping[str,
             ranked.append((0, preferred.index(model), route))
         else:
             rejected.append(f"{route['name']}: model outside configured preferences")
-    candidates = [item[2] for item in sorted(ranked, key=lambda item: item[:2])]
+    # Apply each agent's model order, then arbitrate between agents by route priority.
+    by_agent = {}
+    for tier, model_order, route in sorted(ranked, key=lambda item: item[:2]):
+        by_agent.setdefault(route["agent"], []).append(route)
+    candidates = []
+    while by_agent:
+        agent = min(by_agent, key=lambda key: by_agent[key][0].get("priority", DEFAULT_PRIORITY))
+        candidates.append(by_agent[agent].pop(0))
+        if not by_agent[agent]:
+            del by_agent[agent]
 
     for route in candidates:
         pool_name = route["pool"]

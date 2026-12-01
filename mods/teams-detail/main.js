@@ -39,6 +39,15 @@ export default class TeamsDetail extends View {
     }
   }
 
+  async pauseTeam(team) {
+    try {
+      await callTeams(team.paused ? "team.resume" : "team.pause", {teamId: team.id});
+      await this.refresh();
+    } catch (err) {
+      setShared("herdrTeams.error", String(err.message ?? err));
+    }
+  }
+
   async dispatchNode(teamId, nodeId) {
     setShared("herdrTeams.loading", true);
     setShared("herdrTeams.error", null);
@@ -85,7 +94,7 @@ export default class TeamsDetail extends View {
     const selectedId = shared("herdrTeams.selectedTeamId");
     const team = teams.find(x => x.id === selectedId) ?? teams[0] ?? null;
     const loading = Boolean(shared("herdrTeams.loading"));
-    const error = shared("herdrTeams.error");
+    const error = shared("herdrTeams.error") || snap.templateWarnings?.join(" · ");
     const spaceMap = new Map(spaces().map(s => [s.id, s.name]));
 
     const btn = (id, label, onClick) =>
@@ -125,6 +134,7 @@ export default class TeamsDetail extends View {
           )
           .child(
             h_flex().gap(4).items_center()
+              .when(Boolean(team), el => el.child(btn("pause-team", team.paused ? "Resume" : "Pause", () => this.pauseTeam(team))))
               .child(btn("detail-refresh", loading ? "..." : "↻", () => this.refresh()))
               .child(btn("detail-close", "✕", () => run("layout.hide", { id: "panel" })))
           )
@@ -155,6 +165,7 @@ export default class TeamsDetail extends View {
                           .child(div().text_size(11).text_color(statusTone(node.status)).child(node.status || "idle"))
                       )
                       .when(Boolean(node.route), el => el.child(div().text_size(11).text_color(t.dim).child([node.route.agent, node.route.model, node.route.pool].join(" · "))))
+                      .when(Boolean(node.waitingReason), el => el.child(div().text_size(12).text_color(t.blocked).child(node.waitingReason)))
                       .when(Boolean(node.instructions), el => el.child(div().text_size(12).child(node.instructions)))
                       .when(Boolean(node.progress?.length), el => { const last = node.progress[node.progress.length-1]; return el.child(div().text_size(12).child(last.reason || last.milestone || last.status)); })
                       .when(Boolean(node.route?.reason), el => el.child(div().text_size(11).text_color(t.dim).child(node.route.reason)))
@@ -167,7 +178,7 @@ export default class TeamsDetail extends View {
                           .child(
                             h_flex().gap(4)
                               .when(Boolean(node.terminal), f => f.child(btn(`focus-${node.id}`, "Focus", () => this.focusTerminal(node.terminal))))
-                              .when(node.status === "ready", f => f.child(btn(`dispatch-${node.id}`, "Dispatch", () => this.dispatchNode(team.id, node.id))))
+                              .when(node.status === "ready" && !team.paused, f => f.child(btn(`dispatch-${node.id}`, "Dispatch", () => this.dispatchNode(team.id, node.id))))
                           )
                       )
                   )
@@ -223,7 +234,7 @@ export default class TeamsDetail extends View {
                       .child(
                         h_flex().gap(4)
                           .when(Boolean(node.terminal), f => f.child(btn(`m-focus-${node.id}`, "Terminal", () => this.focusTerminal(node.terminal))))
-                          .when(node.status === "ready", f => f.child(btn(`m-dispatch-${node.id}`, "Dispatch", () => this.dispatchNode(team.id, node.id))))
+                          .when(node.status === "ready" && !team.paused, f => f.child(btn(`m-dispatch-${node.id}`, "Dispatch", () => this.dispatchNode(team.id, node.id))))
                       )
                   )
                 )

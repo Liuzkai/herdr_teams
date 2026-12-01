@@ -1,5 +1,6 @@
 """Local rolling request budget based on an authorized switch proxy log."""
 import argparse
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -11,7 +12,7 @@ def snapshot(path, provider, limit, hours, now):
     if not provider or limit <= 0 or hours <= 0:
         raise ValueError("provider, positive request limit and window hours are required")
     start = now - hours * 3600
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         # Switch versions store Unix seconds or milliseconds. Only aggregate counts are read.
         when = "(CASE WHEN created_at > 100000000000 THEN created_at / 1000 ELSE created_at END)"
         used = db.execute(f"SELECT COUNT(*) FROM proxy_request_logs WHERE provider_id=? AND {when}>? AND {when}<=?",

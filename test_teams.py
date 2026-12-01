@@ -31,3 +31,9 @@ class ProjectsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             teams.run("team.create",dict(self.payload,template="../outside.json"))
         self.assertEqual([], teams.run("snapshot",{})["teams"])
+
+    def test_pause_and_resume(self):
+        team = teams.run("team.create", self.payload)["id"]
+        for op, expected in [("team.pause",True),("team.resume",False)]:
+            teams.run(op,{"teamId":team})
+            self.assertEqual(teams.run("snapshot",{})["teams"][0]["paused"],expected)

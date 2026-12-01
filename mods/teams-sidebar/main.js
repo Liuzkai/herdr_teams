@@ -170,6 +170,8 @@ export default class TeamsSidebar extends View {
             teams.map((team, index) => {
               const active = team.id === selectedId;
               const nodes = team.nodes ?? [];
+              const attention = nodes.find(n => n.waitingReason || n.status === "failed" || n.progress?.slice(-1)[0]?.status === "blocked");
+              const phase = team.paused ? "Paused" : attention ? "Needs attention" : nodes.find(n => n.status === "running")?.role ?? "";
               const projName = spaceMap.get(team.project) ?? team.project ?? "local";
               return v_flex().gap(3)
                 .when(index === 0 || teams[index-1].project !== team.project, el => el.child(div().pt(4).text_size(11).text_color(t.muted).child(projName)))
@@ -188,7 +190,7 @@ export default class TeamsSidebar extends View {
                 )
                 .child(
                   h_flex().items_center().justify_between().gap(6)
-                    .child(div().text_size(11).text_color(t.dim).truncate().child(nodes.find(n => n.status === "running")?.role ?? ""))
+                    .child(div().text_size(11).text_color(t.dim).truncate().child(phase))
                     .child(div().text_size(11).text_color(t.dim).child(`${nodes.filter(n => ["succeeded","done","completed"].includes(n.status)).length}/${nodes.length} complete`))
                 ));
             })

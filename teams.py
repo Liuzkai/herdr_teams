@@ -28,6 +28,7 @@ def transaction():
             "CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, project TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL, revision INTEGER DEFAULT 0, config TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS memories (seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS links (team TEXT REFERENCES teams(id), upstream TEXT REFERENCES teams(id), PRIMARY KEY(team, upstream))",
+            "CREATE TABLE IF NOT EXISTS paused_teams (team TEXT PRIMARY KEY REFERENCES teams(id))",
             "CREATE TABLE IF NOT EXISTS intake (id INTEGER PRIMARY KEY CHECK(id=1), terminal TEXT)",
         ):
             db.execute(sql)
@@ -41,12 +42,27 @@ def transaction():
 def default_config():
     preferred = {"preferred":["glm-5.3-ioa","claude-sonnet-5.5","claude-opus-5.5"],
                  "economy":["deepseek-v4.1-flash"], "economyAtPercent":20}
-    return {"intakeArgv":["codex","--no-daemon","-m","gpt-6.2-sol"],"projects":{},"defaults": {
-        "modelPreferences":{"codex":{"preferred":["gpt-6.2-sol"]},"pi":preferred,"codebuddy":preferred},
-        "pools": {"codex-local": {"provider":"codex_app_server","windows":["eligible"],"max_concurrency":1,
-            "source":{"type":"command","argv":[sys.executable,str(ROOT / "official_quota.py"),"codex"]}}},
-        "routes":[{"name":"codex","agent":"codex","model":"gpt-6.2-sol","pool":"codex-local",
-            "roles":["*"],"difficulties":["*"],"argv":["codex","--no-daemon","-m","{model}"]}]}}
+    pools = {"codex-local": {"provider":"codex_app_server","windows":["eligible"],"max_concurrency":1,
+             "source":{"type":"command","argv":[sys.executable,str(ROOT / "official_quota.py"),"codex"]}}}
+    for name, provider in [("company","ioa_file"),("antigravity","official_query")]:
+        pools[name] = {"provider":provider,"windows":["account"],"max_concurrency":1,
+                       "source":{"type":"file","path":str(HOME / (name + "-quota.json"))}}
+    routes = []
+    def add(agent, model, pool, argv, priority, difficulties):
+        routes.append({"name":agent+"-"+model,"agent":agent,"model":model,"pool":pool,
+                       "argv":argv,"priority":priority,"roles":["*"],"difficulties":difficulties})
+    for agent, argv in [("pi",["pi","--provider","tencent-intranet","--model","{model}"]),
+                        ("codebuddy",["codebuddy","--model","{model}"])]:
+        add(agent,"glm-5.3-ioa","company",argv,10,["low","medium"])
+        add(agent,"claude-sonnet-5.5","company",argv,35,["high"])
+        add(agent,"claude-opus-5.5","company",argv,40,["high"])
+        add(agent,"deepseek-v4.1-flash","company",argv,10,["*"])
+    add("codex","gpt-6.2-sol","codex-local",["codex","--no-daemon","-m","{model}"],30,["*"])
+    add("antigravity","gemini-4-hydrogen-low","antigravity",
+        ["agy","--mode","accept-edits","--model","{model}","-i"],25,["low","medium"])
+    return {"intakeArgv":["codex","--no-daemon","-m","gpt-6.2-sol"],"projects":{},
+            "defaults":{"modelPreferences":{"codex":{"preferred":["gpt-6.2-sol"]},
+                        "pi":preferred,"codebuddy":preferred},"pools":pools,"routes":routes}}
 
 
 def config():
@@ -123,6 +139,15 @@ def run(op, p):
                 spec = json.loads(path.read_text(encoding="utf-8-sig"))
                 workflow.handle(db, "workflow.apply", {"teamId":team,"requestId":team,"baseRevision":0,"nodes":spec["nodes"]})
             return {"id":team}
+        if op in ("team.pause", "team.resume"):
+            team = p["teamId"]
+            if not db.execute("SELECT 1 FROM teams WHERE id=?", (team,)).fetchone():
+                raise ValueError("unknown team")
+            if op == "team.pause":
+                db.execute("INSERT OR IGNORE INTO paused_teams VALUES(?)", (team,))
+            else:
+                db.execute("DELETE FROM paused_teams WHERE team=?", (team,))
+            return {"paused":op == "team.pause"}
         if op == "team.link":
             team, upstream = p["teamId"], p["upstream"]
             if team == upstream or db.execute(
@@ -145,16 +170,27 @@ def run(op, p):
                         run_info = attempts.get(node["id"],{})
                         if run_info.get("attempt") == node["attempt"]:
                             node["route"] = {k:run_info[k] for k in ("agent","model","pool","reason","cwd") if k in run_info}
+                team["paused"] = bool(db.execute("SELECT 1 FROM paused_teams WHERE team=?", (team["id"],)).fetchone())
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='dispatch_waits'").fetchone():
+                    waits = dict(db.execute("SELECT node,reason FROM dispatch_waits WHERE team=?", (team["id"],)))
+                    for node in team["nodes"]:
+                        if node["status"] == "ready":
+                            node["waitingReason"] = waits.get(node["id"])
                 team["upstream"] = [r[0] for r in db.execute("SELECT upstream FROM links WHERE team=?", (team["id"],))]
                 teams.append(team)
             intake = db.execute("SELECT terminal FROM intake").fetchone()
             templates = {}
+            warnings = []
             for folder in dict.fromkeys([ROOT / "templates", HOME / "templates"]):
                 for path in sorted(folder.glob("*.json")):
-                    spec = json.loads(path.read_text(encoding="utf-8-sig"))
-                    if "nodes" in spec:
+                    try:
+                        spec = json.loads(path.read_text(encoding="utf-8-sig"))
+                    except (ValueError,OSError) as exc:
+                        warnings.append(f"{path.name}: {exc}")
+                        continue
+                    if isinstance(spec,dict) and isinstance(spec.get("nodes"),list):
                         templates[path.name] = {"id":path.name,"label":spec.get("name",path.stem),"nodes":spec["nodes"]}
-            return {"teams":teams,"templates":list(templates.values()),"intake":dict(intake) if intake else {}}
+            return {"teams":teams,"templateWarnings":warnings,"templates":list(templates.values()),"intake":dict(intake) if intake else {}}
         if op == "memory.add":
             body = p["body"].strip()
             if not body:
