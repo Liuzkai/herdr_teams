@@ -17,8 +17,10 @@ import workflow
 
 _LABEL = "herdr-teams-attempt"
 _UPSTREAM_PENDING = """
-    SELECT 1 FROM links JOIN nodes AS upstream_node ON upstream_node.team = links.upstream
-    WHERE links.team = {team} AND upstream_node.status != 'done'
+    SELECT 1 FROM links WHERE links.team = {team} AND (
+        NOT EXISTS (SELECT 1 FROM nodes WHERE team = links.upstream)
+        OR EXISTS (SELECT 1 FROM nodes WHERE team = links.upstream AND status != 'done')
+    )
 """
 
 
@@ -33,13 +35,23 @@ def _transaction(database_path):
                 name TEXT PRIMARY KEY, team TEXT NOT NULL, node TEXT NOT NULL,
                 attempt INTEGER NOT NULL, pool TEXT NOT NULL, agent TEXT NOT NULL,
                 model TEXT NOT NULL, cwd TEXT NOT NULL, terminal TEXT,
-                active INTEGER NOT NULL DEFAULT 1,
+                active INTEGER NOT NULL DEFAULT 1, reason TEXT, baseline TEXT,
                 UNIQUE (team, node, attempt)
             )
         """)
         db.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS dispatch_one_active_node
             ON dispatch_attempts(team, node) WHERE active = 1
+        """)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(dispatch_attempts)")}
+        for column in ("reason", "baseline"):
+            if column not in columns:
+                db.execute(f"ALTER TABLE dispatch_attempts ADD COLUMN {column} TEXT")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS dispatch_baselines (
+                team TEXT NOT NULL, race TEXT NOT NULL, baseline TEXT NOT NULL,
+                PRIMARY KEY (team, race)
+            )
         """)
         yield db
 
@@ -55,40 +67,96 @@ def _node(db, team, node):
     return db.execute("SELECT * FROM nodes WHERE team = ? AND id = ?", (team, node)).fetchone()
 
 
-def _workspace(database_path, team, config, node, name):
+def _git(cwd, *args):
+    result = subprocess.run(["git", "-C", cwd, *args], capture_output=True,
+                            encoding="utf-8", errors="replace", timeout=60)
+    if result.returncode:
+        raise ValueError(f"git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def _workspace(db, database_path, team, config, node, name):
     policy = node.get("workspace") or config.get("workspace", "shared")
     if policy not in ("shared", "worktree"):
         raise ValueError("workspace must be shared or worktree")
     if policy == "shared" and node["role"] != "independent" and not node.get("race"):
-        return team["cwd"]
+        return team["cwd"], None
+    if node.get("race"):
+        race = json.dumps(["race", node["race"]], sort_keys=True)
+    elif node.get("workspace") == "worktree":
+        race = json.dumps(["worktree", sorted(node.get("dependsOn", []))])
+    else:
+        race = None
+    pinned = db.execute("SELECT baseline FROM dispatch_baselines WHERE team = ? AND race = ?",
+                        (team["id"], race)).fetchone() if race else None
+    baseline = pinned["baseline"] if pinned else _git(team["cwd"], "rev-parse", "--verify", "HEAD")
     destination = database_path.parent / "worktrees" / name
     destination.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(
-        ["git", "-C", team["cwd"], "worktree", "add", "--detach", str(destination), "HEAD"],
-        capture_output=True, encoding="utf-8", errors="replace", timeout=60,
-    )
-    if result.returncode:
-        raise ValueError(f"could not create worktree: {result.stderr.strip()}")
-    return str(destination)
+    _git(team["cwd"], "worktree", "add", "--detach", str(destination), baseline)
+    if race and not pinned:
+        db.execute("INSERT INTO dispatch_baselines VALUES (?, ?, ?)", (team["id"], race, baseline))
+    return str(destination), baseline
 
 
-def _prompt(database_path, team, node, run):
+def _handoff(row):
+    return {
+        "nodeId": row["id"],
+        "outputs": json.loads(row["outputs"]) if row["outputs"] is not None else None,
+        "evidence": json.loads(row["evidence"]) if row["evidence"] is not None else None,
+    }
+
+
+def _prompt(db, database_path, team, node, run):
+    dependencies = [_handoff(_node(db, team["id"], dependency)) for dependency in node.get("dependsOn", [])]
+    upstream = []
+    has_memory = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone()
+    for linked in db.execute("""
+        SELECT teams.id, teams.title FROM links JOIN teams ON teams.id = links.upstream
+        WHERE links.team = ? ORDER BY teams.id
+    """, (team["id"],)):
+        reports = db.execute("SELECT id, outputs, evidence FROM nodes WHERE team = ? ORDER BY id", (linked["id"],))
+        handoff = {"teamId": linked["id"], "title": linked["title"],
+                   "reports": [_handoff(row) for row in reports]}
+        if has_memory:
+            handoff["memory"] = [dict(row) for row in db.execute(
+                "SELECT body, source FROM memories WHERE scope = ? ORDER BY seq", (linked["id"],)
+            )]
+        upstream.append(handoff)
     report = {
         "teamId": run["team"], "nodeId": run["node"], "attempt": run["attempt"],
-        "status": "done", "outputs": {}, "evidence": [],
+        "status": "done", "outputs": {}, "evidence": ["Describe a verification result."],
     }
     script = Path(__file__).with_name("teams.py").resolve()
+    cli = f'python "{script}" node.report -'
+    if database_path.name != "teams.sqlite3":
+        bridge = (
+            "import json,sys; from pathlib import Path; sys.path.insert(0,str(Path(sys.argv[1]).parent));"
+            " import teams; teams.DB=Path(sys.argv[2]); teams.HOME=teams.DB.parent;"
+            " print(json.dumps(teams.run(sys.argv[3],json.load(sys.stdin))))"
+        )
+        cli = f'python -c "{bridge}" "{script}" "{database_path}" node.report'
+    planner = ""
+    if node["role"] == "planner":
+        planner = (
+            f"You may use workflow.get and workflow.apply through the same Teams CLI for teamId "
+            f"{json.dumps(team['id'])}. Read the current revision first and preserve claimed node definitions. "
+        )
+    scope = {key: value for key, value in node.items() if key != "spec"}
+    baseline = f" Workspace baseline commit: {run['baseline']}." if run["baseline"] else ""
     return (
         f"Work only on the node below as its {node['role']} for {team['title']} "
-        f"(project {team['project']}, workflow revision {team['revision']}).\n"
-        f"Use only this workspace for changes: {run['cwd']}. "
+        f"(project {team['project']}, workflow revision {team['revision']}). "
+        f"Use only this workspace for changes: {run['cwd']}.{baseline} "
         "Do not dispatch other nodes, start other agents, or push.\n"
-        f"Node scope: {json.dumps(node, ensure_ascii=True)}\n"
-        f"Report the outcome through python \"{script}\" node.report - with JSON on stdin. "
-        f"Set HERDR_TEAMS_HOME to {database_path.parent} for the Teams database. "
+        f"{planner}Node scope: {json.dumps(scope, ensure_ascii=True)}\n"
+        f"Dependency reports: {json.dumps(dependencies, ensure_ascii=True)}\n"
+        f"Upstream team handoffs: {json.dumps(upstream, ensure_ascii=True)}\n"
+        f'For Teams CLI calls set HERDR_TEAMS_HOME to "{database_path.parent}". '
+        f'The exact database is "{database_path}". Report via {cli} with JSON on stdin. '
         f"Use this JSON shape: {json.dumps(report)}. Keep teamId, nodeId and attempt fixed. "
-        "Use failed if you could not complete the node. Fill in outputs and evidence "
-        "with the result, checks and any commit SHA before ending the turn."
+        "Use nonempty evidence for done and include outputs and any commit SHA. Use failed for an unsuccessful "
+        "attempt. For progress, use status milestone with a milestone string or status blocked with a reason "
+        "string. These progress reports keep the attempt running."
     )
 
 
@@ -97,6 +165,7 @@ def _result(run, status, **extra):
         "teamId": run["team"], "nodeId": run["node"], "attempt": run["attempt"],
         "status": status, "terminal": run["terminal"], "terminalName": run["name"],
         "pool": run["pool"], "agent": run["agent"], "model": run["model"], "cwd": run["cwd"],
+        "reason": run["reason"], "baseline": run["baseline"],
         **extra,
     }
 
@@ -106,7 +175,7 @@ def _observe(run):
     return next((entry for entry in registry["terminals"] if entry["name"] == run["name"]), None)
 
 
-def _reconcile(database_path, run, terminal, *, missing_confirmed=False):
+def _reconcile(database_path, run, terminal, *, missing_reason=None):
     with _transaction(database_path) as db:
         current = db.execute("SELECT * FROM dispatch_attempts WHERE name = ?", (run["name"],)).fetchone()
         node = _node(db, run["team"], run["node"])
@@ -114,7 +183,7 @@ def _reconcile(database_path, run, terminal, *, missing_confirmed=False):
         if not current["active"]:
             return _result(current, node["status"] if same_attempt else "superseded")
         cancelled = not same_attempt or node["status"] in ("cancelled", "ready", "blocked")
-        if terminal is None and not missing_confirmed:
+        if terminal is None and missing_reason is None:
             return _result(current, "unconfirmed")
         if terminal is not None:
             address = terminal["address"]
@@ -139,8 +208,7 @@ def _reconcile(database_path, run, terminal, *, missing_confirmed=False):
                 workflow.handle(db, "node.report", {
                     "teamId": run["team"], "nodeId": run["node"], "attempt": run["attempt"],
                     "status": "failed",
-                    "evidence": ["Worker terminal ended without a report." if terminal
-                                 else "Operator confirmed the worker terminal is missing."],
+                    "evidence": [missing_reason or "Worker terminal ended without a report."],
                 })
                 node = _node(db, run["team"], run["node"])
             db.execute("UPDATE dispatch_attempts SET active = 0 WHERE name = ?", (run["name"],))
@@ -192,7 +260,7 @@ def dispatch(database_path, payload):
             difficulty = payload.get("difficulty") or node.get("difficulty") or "medium"
             route = quotas.select_route(config, node["role"], difficulty, occupied)
             name = "teams-" + uuid.uuid4().hex[:26]
-            cwd = _workspace(database_path, team, config, node, name)
+            cwd, baseline = _workspace(db, database_path, team, config, node, name)
             workflow.handle(db, "node.claim", {"teamId": team_id, "nodeId": node_id})
             claimed = _node(db, team_id, node_id)
             if claimed["status"] != "running":
@@ -200,26 +268,35 @@ def dispatch(database_path, payload):
             run = {
                 "name": name, "team": team_id, "node": node_id, "attempt": claimed["attempt"],
                 "pool": route["pool"], "agent": route["agent"], "model": route["model"],
-                "cwd": cwd, "terminal": None,
+                "cwd": cwd, "terminal": None, "reason": route.get("reason"), "baseline": baseline,
             }
             db.execute("""
-                INSERT INTO dispatch_attempts (name, team, node, attempt, pool, agent, model, cwd)
-                VALUES (:name, :team, :node, :attempt, :pool, :agent, :model, :cwd)
+                INSERT INTO dispatch_attempts (name, team, node, attempt, pool, agent, model, cwd, reason, baseline)
+                VALUES (:name, :team, :node, :attempt, :pool, :agent, :model, :cwd, :reason, :baseline)
             """, run)
-            prompt = _prompt(database_path, team, node, run)
+            prompt = " ".join(_prompt(db, database_path, team, node, run).splitlines())
         else:
             route = None
 
     if abandon is not None:
         if abandon != run["name"] or _observe(run) is not None:
             raise ValueError("abandon requires the exact name of a missing active terminal")
-        return _reconcile(database_path, run, None, missing_confirmed=True)
+        return _reconcile(database_path, run, None, missing_reason="Operator confirmed the worker terminal is missing.")
     if route is None:
         return _recover(database_path, run)
 
     try:
         terminal = _hc("run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", cwd,
                        "--label", f"{_LABEL}={name}", "--", *route["argv"], prompt)
+    except subprocess.CalledProcessError as error:
+        try:
+            kind = json.loads(error.stderr)["error"]["kind"]
+        except (KeyError, TypeError, ValueError):
+            kind = None
+        if kind == "spawn_failed":
+            return _reconcile(database_path, run, None,
+                              missing_reason="Herdr could not start the worker process (spawn_failed).")
+        return _recover(database_path, run)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         return _recover(database_path, run)
     if not isinstance(terminal, dict) or not terminal.get("address"):

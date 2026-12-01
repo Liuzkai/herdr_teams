@@ -46,6 +46,7 @@ class DispatchTests(unittest.TestCase):
                 id TEXT PRIMARY KEY, cwd TEXT, project TEXT, config TEXT, title TEXT, revision INTEGER
             )""")
             db.execute("CREATE TABLE links (team TEXT, upstream TEXT, PRIMARY KEY(team, upstream))")
+            db.execute("CREATE TABLE memories (seq INTEGER PRIMARY KEY, scope TEXT, body TEXT, source TEXT)")
             workflow.init(db)
         self.terminals = {}
         self.launches = []
@@ -99,23 +100,51 @@ class DispatchTests(unittest.TestCase):
         self.team("down", {"id": "third", "role": "worker"})
         with dispatch._transaction(self.database) as db:
             db.execute("INSERT INTO links VALUES ('down', 'up')")
+            db.execute("INSERT INTO memories(scope, body, source) VALUES ('up', 'upstream handoff', 'test')")
         with self.assertRaisesRegex(ValueError, "upstream"):
             self.dispatch("down", "third")
         first, = self.tick()["dispatched"]
         self.assertEqual((first["nodeId"], first["model"], first["attempt"]), ("first", "large", 1))
+        self.assertIn("selected high", first["reason"])
         self.assertEqual(self.node("up", "first")["terminal"], first["terminal"])
         self.assertEqual(self.launches[0][-4:-1], ("fake", "--model", "large"))
         prompt = self.launches[0][-1]
-        for fragment in ('first task', 'node.report -', '"teamId": "up"', '"attempt": 1'):
+        for fragment in ('first task', 'node.report -', '"teamId": "up"', '"attempt": 1', str(self.database)):
             self.assertIn(fragment, prompt)
+        self.assertEqual(prompt.splitlines(), [prompt])
+        self.assertNotIn('"spec":', prompt)
         self.assertNotIn('"id": "second"', prompt)
-        self.workflow("node.report", "up", "first", attempt=1, status="done")
+        self.workflow("node.report", "up", "first", attempt=1, status="done",
+                      outputs={"artifact": "first output"}, evidence=["first check passed"])
         second, = self.tick()["dispatched"]
         self.assertEqual(second["nodeId"], "second")
+        self.assertIn('"artifact": "first output"', self.launches[1][-1])
+        self.assertIn('"evidence": ["first check passed"]', self.launches[1][-1])
         self.assertEqual(self.tick()["dispatched"], [])
-        self.workflow("node.report", "up", "second", attempt=1, status="done")
+        self.workflow("node.report", "up", "second", attempt=1, status="done",
+                      outputs={"artifact": "second output"}, evidence=["second check passed"])
         third, = self.tick()["dispatched"]
         self.assertEqual((third["teamId"], third["nodeId"]), ("down", "third"))
+        for fragment in ("Upstream team handoffs", "upstream handoff", "first output",
+                         "second output", "second check passed"):
+            self.assertIn(fragment, self.launches[2][-1])
+
+    def test_empty_upstream_blocks_manual_and_scheduler_dispatch(self):
+        self.team("up")
+        self.team("down", {"id": "work", "role": "worker"})
+        with dispatch._transaction(self.database) as db:
+            db.execute("INSERT INTO links VALUES ('down', 'up')")
+        with self.assertRaisesRegex(ValueError, "upstream"):
+            self.dispatch("down", "work")
+        self.assertEqual(self.tick()["dispatched"], [])
+
+    def test_only_planner_prompt_permits_workflow_apply(self):
+        self.config["pools"]["main"]["max_concurrency"] = 2
+        self.team("a", {"id": "plan", "role": "planner"}, {"id": "work", "role": "worker"})
+        self.dispatch("a", "plan")
+        self.dispatch("a", "work")
+        self.assertIn('workflow.apply through the same Teams CLI for teamId "a"', self.launches[0][-1])
+        self.assertNotIn("workflow.apply", self.launches[1][-1])
 
     def test_launch_race_reserves_pool_and_claim_before_hc(self):
         self.team("a", {"id": "one", "role": "worker"})
@@ -164,6 +193,17 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(self.node("a", "one")["terminal"], "t1")
         self.assertEqual(len(self.launches), 1)
 
+    def test_structured_spawn_failure_fails_node_and_releases_pool(self):
+        self.team("a", {"id": "one", "role": "worker"}, {"id": "two", "role": "worker"})
+        self.hc.side_effect = subprocess.CalledProcessError(
+            1, "hc", stderr=json.dumps({"error": {"kind": "spawn_failed"}})
+        )
+        self.assertEqual(self.dispatch("a", "one")["status"], "failed")
+        self.assertEqual(self.hc.call_count, 1)
+        self.assertIn("spawn_failed", self.node("a", "one")["evidence"][0])
+        self.hc.side_effect = self.herdr
+        self.assertEqual(self.dispatch("a", "two")["status"], "running")
+
     def test_missing_attempt_requires_explicit_abandon_before_retry(self):
         self.team("a", {"id": "one", "role": "worker"})
 
@@ -202,7 +242,20 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(new["attempt"], 2)
         self.assertEqual(self.terminals[new["terminalName"]]["state"], "live")
         with self.assertRaisesRegex(ValueError, "stale"):
-            self.workflow("node.report", "a", "one", attempt=1, status="done")
+            self.workflow("node.report", "a", "one", attempt=1, status="done", evidence=["old check"])
+
+    def test_progress_reports_keep_the_attempt_and_pool_active(self):
+        self.team("a", {"id": "one", "role": "worker"}, {"id": "two", "role": "worker"})
+        run = self.dispatch("a", "one")
+        prompt = self.launches[0][-1]
+        self.assertIn("status milestone with a milestone string", prompt)
+        self.assertIn("status blocked with a reason", prompt)
+        for progress in ({"status": "milestone", "milestone": "built"},
+                         {"status": "blocked", "reason": "waiting for input"}):
+            self.workflow("node.report", "a", "one", attempt=run["attempt"], **progress)
+            result = self.tick()
+            self.assertEqual(result["recovered"][0]["status"], "running")
+            self.assertIn("concurrency full", result["errors"][0]["error"])
 
     def test_finished_without_report_fails_and_releases_pool(self):
         self.team("a", {"id": "one", "role": "worker"}, {"id": "two", "role": "worker"})
@@ -232,13 +285,19 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(result["recovered"][0]["status"], "cancelled")
         self.assertEqual(result["dispatched"][0]["nodeId"], "two")
 
-    def test_worktrees_isolate_independent_and_race_nodes_with_policy_override(self):
+    def git_commit(self, message):
+        subprocess.run(["git", "-C", self.cwd, "-c", "user.name=Dispatch Test",
+                        "-c", "user.email=dispatch@example.invalid",
+                        "commit", "--allow-empty", "-qm", message], check=True)
+
+    def init_git(self):
         subprocess.run(["git", "init", "-q", self.cwd], check=True)
         (self.cwd / "tracked.txt").write_text("original", encoding="utf-8")
         subprocess.run(["git", "-C", self.cwd, "add", "tracked.txt"], check=True)
-        subprocess.run(["git", "-C", self.cwd, "-c", "user.name=Dispatch Test",
-                        "-c", "user.email=dispatch@example.invalid",
-                        "commit", "-qm", "seed"], check=True)
+        self.git_commit("seed")
+
+    def test_worktrees_isolate_independent_and_race_nodes_with_policy_override(self):
+        self.init_git()
         self.config["pools"]["main"]["max_concurrency"] = 5
         self.config["workspace"] = "worktree"
         self.team("a", {"id": "independent", "role": "independent", "workspace": "shared"},
@@ -254,6 +313,32 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(runs[node].parent, self.root / "worktrees")
             self.assertEqual((runs[node] / "tracked.txt").read_text(encoding="utf-8"), "original")
         self.assertEqual((self.cwd / "tracked.txt").read_text(encoding="utf-8"), "original")
+
+    def test_race_template_worktrees_pin_same_baseline_after_head_moves(self):
+        self.init_git()
+        self.config["pools"]["main"]["max_concurrency"] = 2
+        self.team("a", {"id": "candidate-a", "role": "worker", "workspace": "worktree"},
+                  {"id": "candidate-b", "role": "worker", "workspace": "worktree"})
+        first = self.dispatch("a", "candidate-a")
+        self.git_commit("advance shared HEAD")
+        second = self.dispatch("a", "candidate-b")
+        self.assertNotEqual(first["cwd"], second["cwd"])
+        self.assertEqual(first["baseline"], second["baseline"])
+        self.assertNotEqual(second["baseline"], dispatch._git(self.cwd, "rev-parse", "HEAD"))
+        for run in (first, second):
+            self.assertEqual(dispatch._git(run["cwd"], "rev-parse", "HEAD"), run["baseline"])
+            self.assertEqual(dispatch._git(run["cwd"], "branch", "--show-current"), "")
+        recovered, _ = self.tick()["recovered"]
+        self.assertEqual((recovered["reason"], recovered["baseline"]), (first["reason"], first["baseline"]))
+
+    def test_legacy_attempt_schema_migrates(self):
+        self.team("a", {"id": "one", "role": "worker"})
+        with dispatch._transaction(self.database) as db:
+            db.execute("ALTER TABLE dispatch_attempts DROP COLUMN reason")
+            db.execute("ALTER TABLE dispatch_attempts DROP COLUMN baseline")
+        attempt = self.dispatch("a", "one")
+        self.assertIn("selected standard", attempt["reason"])
+        self.assertIsNone(attempt["baseline"])
 
     def test_scheduler_can_start_before_first_team(self):
         path = self.root / "another-home" / "teams.sqlite3"
