@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "name": "Race",
+  "nodes": [
+    {
+      "id": "candidate-a",
+      "role": "worker",
+      "dependsOn": [],
+      "workspace": "worktree",
+      "instructions": "Develop an independent solution to the team request in your assigned worktree. Publish a local commit SHA and reproducible check results. Record an evaluated but unsuitable approach as a done report with its evidence and limitations."
+    },
+    {
+      "id": "candidate-b",
+      "role": "worker",
+      "dependsOn": [],
+      "workspace": "worktree",
+      "instructions": "Develop an independent solution to the team request in your assigned worktree. Publish a local commit SHA and reproducible check results. Record an evaluated but unsuitable approach as a done report with its evidence and limitations."
+    },
+    {
+      "id": "judge",
+      "role": "reviewer",
+      "dependsOn": ["candidate-a", "candidate-b"],
+      "workspace": "worktree",
+      "instructions": "Read both candidate outputs and evidence through workflow.get. Compare the commits using the criteria in order. Report the winning node ID and commit SHA with evidence for the decision. Report failed if neither candidate passes the required checks.",
+      "judgingCriteria": [
+        "A candidate must meet the stated acceptance criteria and pass the relevant checks.",
+        "Prefer the candidate with fewer unresolved regressions and stronger verification evidence.",
+        "If still tied, prefer the smaller maintainable change. Break an exact tie by candidate ID."
+      ]
+    }
+  ]
+}

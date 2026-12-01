@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "Quick",
+  "nodes": [
+    {
+      "id": "worker",
+      "role": "worker",
+      "dependsOn": [],
+      "instructions": "Complete the requested change. Run a focused check and report the result, any artifact or commit, and the check evidence."
+    }
+  ]
+}

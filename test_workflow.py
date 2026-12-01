@@ -57,7 +57,7 @@ class WorkflowTests(unittest.TestCase):
             self.call("node.report", **{**report, "evidence": ["different"]})
         self.assertEqual(self.statuses(), {"a": "done", "b": "ready", "join": "blocked"})
         self.call("node.claim", nodeId="b")
-        self.call("node.report", nodeId="b", attempt=1, status="done")
+        self.call("node.report", nodeId="b", attempt=1, status="done", evidence="build passed")
         self.assertEqual(self.statuses(), {"a": "done", "b": "done", "join": "ready"})
         self.assertEqual(self.call("workflow.get")["revision"], 1)
 
@@ -76,15 +76,76 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((node["status"], node["attempt"], node["terminal"], node["evidence"]),
                          ("ready", 1, None, None))
         self.assertEqual(self.call("node.claim", nodeId="a")["attempt"], 2)
-        for op, fields in [("node.report", {"status": "done"}), ("node.cancel", {}), ("node.retry", {})]:
+        for op, fields in [("node.report", {"status": "done", "evidence": "old check"}),
+                           ("node.cancel", {}), ("node.retry", {})]:
             with self.subTest(op=op), self.assertRaisesRegex(ValueError, "stale"):
                 self.call(op, nodeId="a", attempt=1, **fields)
         result = self.call("node.cancel", nodeId="a", attempt=2)
         self.assertEqual(result["status"], "cancelled")
         self.assertEqual(self.call("node.cancel", nodeId="a"), result)
         with self.assertRaisesRegex(ValueError, "not running"):
-            self.call("node.report", nodeId="a", attempt=2, status="done")
+            self.call("node.report", nodeId="a", attempt=2, status="done", evidence="late check")
         self.assertEqual(self.statuses()["b"], "blocked")
+
+    def test_done_requires_nonempty_evidence(self):
+        self.apply([{"id": "a", "role": "worker"}, {"id": "b", "role": "reviewer", "dependsOn": ["a"]}])
+        self.call("node.claim", nodeId="a")
+        with self.assertRaisesRegex(ValueError, "nonempty evidence"):
+            self.call("node.report", nodeId="a", attempt=1, status="done")
+        for evidence in (None, "", " \t", [], {}, False, [None, " "], {"checks": []}):
+            with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, "nonempty evidence"):
+                self.call("node.report", nodeId="a", attempt=1, status="done", evidence=evidence)
+        self.assertEqual(self.statuses(), {"a": "running", "b": "blocked"})
+        self.call("node.report", nodeId="a", attempt=1, status="done", evidence={"test": "passed"})
+        self.assertEqual(self.statuses(), {"a": "done", "b": "ready"})
+
+    def test_progress_does_not_complete_attempt_and_retry_archives_its_result(self):
+        self.apply([{"id": "a", "role": "worker"}, {"id": "b", "role": "reviewer", "dependsOn": ["a"]}])
+        self.call("node.claim", nodeId="a")
+        self.db.execute("UPDATE nodes SET terminal='herdr:a' WHERE team='t' AND id='a'")
+        report = {"nodeId": "a", "attempt": 1}
+        with self.assertRaisesRegex(ValueError, "reason"):
+            self.call("node.report", **report, status="blocked", reason=" ")
+        self.call("node.report", **report, status="milestone", milestone="Build passes", evidence=["test.log"])
+        event = dict(report, status="blocked", reason="Waiting for credentials", outputs={"build": "ok"})
+        result = self.call("node.report", **event)
+        self.assertEqual(self.call("node.report", **event), result)
+        self.assertEqual((result["status"], result["attempt"], result["terminal"]), ("running", 1, "herdr:a"))
+        self.assertEqual(result["progress"], [
+            {"status": "milestone", "milestone": "Build passes", "evidence": ["test.log"], "outputs": None},
+            {"status": "blocked", "reason": "Waiting for credentials", "outputs": {"build": "ok"}, "evidence": None},
+        ])
+        self.assertEqual(self.statuses()["b"], "blocked")
+        with self.assertRaisesRegex(ValueError, "not ready"):
+            self.call("node.claim", nodeId="a")
+        failed = self.call("node.report", **report, status="failed", outputs={"build": "ok"}, evidence="access denied")
+        retried = self.call("node.retry", **report)
+        self.assertEqual((retried["progress"], retried["outputs"], retried["terminal"]), ([], None, None))
+        archived = {key: failed[key] for key in ("attempt", "status", "outputs", "evidence", "terminal", "progress")}
+        self.assertEqual(retried["history"], [archived])
+        self.call("node.claim", nodeId="a")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.call("node.report", **event)
+        self.call("node.cancel", nodeId="a", attempt=2)
+        self.call("node.retry", nodeId="a", attempt=2)
+        history = self.call("workflow.get")["nodes"][0]["history"]
+        self.assertEqual(history[0], archived)
+        self.assertEqual((history[1]["attempt"], history[1]["status"], history[1]["progress"]),
+                         (2, "cancelled", []))
+
+    def test_retry_archives_pre_upgrade_attempt_atomically(self):
+        self.apply([{"id": "a", "role": "worker"}])
+        self.call("node.claim", nodeId="a")
+        failed = self.call("node.report", nodeId="a", attempt=1, status="failed", evidence="legacy failure")
+        self.db.execute("DROP TABLE node_attempts")
+        workflow.init(self.db)
+        self.db.execute("""CREATE TRIGGER reject_retry BEFORE UPDATE ON nodes WHEN NEW.status='blocked'
+                        BEGIN SELECT RAISE(ABORT,'retry failure'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "retry failure"):
+            self.call("node.retry", nodeId="a")
+        self.assertEqual(self.call("workflow.get")["nodes"], [failed])
+        self.db.execute("DROP TRIGGER reject_retry")
+        self.assertEqual(self.call("node.retry", nodeId="a")["history"][0]["evidence"], "legacy failure")
 
     def test_replacement_replay_conflicts_and_frozen_nodes(self):
         a = {"id": "a", "role": "worker"}
@@ -150,6 +211,28 @@ class WorkflowTests(unittest.TestCase):
                 statuses = self.statuses()
                 self.assertEqual(len(statuses), count)
                 self.assertEqual({node_id for node_id, status in statuses.items() if status == "ready"}, ready)
+
+    def test_versioned_templates_and_race_judge_dependencies(self):
+        directory = Path(__file__).with_name("templates")
+        for revision, name in enumerate(("quick", "delivery", "race")):
+            with self.subTest(template=name):
+                template = json.loads((directory / f"{name}.json").read_text(encoding="utf-8"))
+                self.assertEqual(template["schemaVersion"], 1)
+                self.assertTrue(template["name"])
+                for node in template["nodes"]:
+                    self.assertIn("dependsOn", node)
+                    self.assertTrue(node["instructions"])
+                self.apply(template["nodes"], revision=revision, request=name)
+        self.assertEqual(self.statuses(), {"candidate-a": "ready", "candidate-b": "ready", "judge": "blocked"})
+        candidates = ("candidate-a", "candidate-b")
+        for node_id in candidates:
+            self.assertEqual(self.call("node.claim", nodeId=node_id)["workspace"], "worktree")
+        for node_id, expected in zip(candidates, ("blocked", "ready")):
+            self.call("node.report", nodeId=node_id, attempt=1, status="done", evidence=["checks passed"])
+            self.assertEqual(self.statuses()["judge"], expected)
+        judge = self.call("node.claim", nodeId="judge")
+        self.assertTrue(judge["judgingCriteria"])
+        self.assertEqual(judge["workspace"], "worktree")
 
 
 if __name__ == "__main__":

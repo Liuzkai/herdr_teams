@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "name": "Delivery",
+  "nodes": [
+    {
+      "id": "plan",
+      "role": "planner",
+      "dependsOn": [],
+      "instructions": "Turn the request into a scoped plan with acceptance criteria and verification steps. Publish the plan as a node output."
+    },
+    {
+      "id": "implement",
+      "role": "worker",
+      "dependsOn": ["plan"],
+      "instructions": "Read the plan from workflow.get, implement the scoped changes, and publish the artifact or commit and test evidence."
+    },
+    {
+      "id": "review",
+      "role": "reviewer",
+      "dependsOn": ["plan", "implement"],
+      "instructions": "Verify the published result against the plan. Run the relevant checks and report the acceptance decision and evidence. Report failed if any acceptance criterion remains unmet."
+    }
+  ]
+}
