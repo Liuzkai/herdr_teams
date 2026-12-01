@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { appHome, exec, checking, props, agents, spaces, panes, run, theme, shared, setShared } from "herdr";
+import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
+import { appHome, exec, checking, props, agents, panes, run, theme, shared, setShared } from "herdr";
 
 function teamsScript() {
   const base = appHome().replace(/[\\/]+$/, "");
@@ -23,8 +23,11 @@ export default class TeamsDetail extends View {
   init(props) {
     this.tab = props?.tab ?? "tasks";
     this.scroll = ScrollHandle.new();
-    this.templateId = "default";
+    this.laneInput = InputState.new({ placeholder: "Feature or variant name" });
+    this.templateId = "feature.json";
   }
+
+  close() { this.laneInput.release(); }
 
   async refresh() {
     setShared("herdrTeams.loading", true);
@@ -76,12 +79,14 @@ export default class TeamsDetail extends View {
     setShared("herdrTeams.loading", true);
     setShared("herdrTeams.error", null);
     try {
-      await callTeams("workflow.apply", {
+      await callTeams("workflow.add", {
+        lane: this.laneInput.value().trim(),
         teamId: team.id,
         baseRevision: team.revision ?? 0,
         requestId: `req-${Date.now()}`,
         nodes: tpl.nodes
       });
+      this.laneInput.set_value("");
       await this.refresh();
     } catch (err) {
       setShared("herdrTeams.error", String(err?.message ?? err));
@@ -105,7 +110,7 @@ export default class TeamsDetail extends View {
     const team = teams.find(x => x.id === selectedId) ?? teams[0] ?? null;
     const loading = Boolean(shared("herdrTeams.loading"));
     const error = shared("herdrTeams.error") || snap.templateWarnings?.join(" · ");
-    const spaceMap = new Map(spaces().map(s => [s.id, s.name]));
+    const project = snap.projects?.find(project => project.id === team?.project);
 
     const btn = (id, label, onClick) =>
       div().id(id).px(8).py(4).rounded(5).text_size(11.5).bg(t.raised).text_color(t.muted)
@@ -132,7 +137,10 @@ export default class TeamsDetail extends View {
 
     const nodes = team?.nodes ?? [];
     const live = new Map(agents().map(a => [a.address,a]));
-    const members = nodes.filter(n => n.terminal || n.route);
+    const members = new Map(nodes.map(node => [node.id, node]));
+    const orderedMembers = team?.workflowStages?.flat().map(id => members.get(id)) ?? nodes;
+    const focus = shared("herdrTeams.focusNode");
+    const focusedNode = focus?.team === team?.id ? nodes.find(node => node.id === focus?.node) : null;
     const notice = shared("herdrTeams.runNotice");
 
     return v_flex().size_full().min_h(0).bg(t.background).border(1).border_color(t.border).rounded(10).p(12).gap(10)
@@ -142,7 +150,7 @@ export default class TeamsDetail extends View {
             v_flex().gap(2).min_w(0).flex_1()
               .child(div().text_size(13.5).text_color(t.foreground).truncate().child(team ? (team.title || team.id) : "No Team Selected"))
               .when(Boolean(team), el =>
-                el.child(div().text_size(11).text_color(t.dim).truncate().child(`${spaceMap.get(team.project) ?? team.project ?? "local"} · rev ${team.revision ?? 0}`))
+                el.child(div().text_size(11).text_color(t.dim).truncate().child(`${project?.name ?? team.project} · rev ${team.revision ?? 0}`))
               )
           )
           .child(
@@ -169,10 +177,11 @@ export default class TeamsDetail extends View {
       .when(Boolean(team), el =>
         el.child(
           v_flex().id("detail-scroll").flex_1().min_h(0).gap(8).overflow_y_scrollbar().track_scroll(this.scroll)
+            .when(tab === "tasks" && Boolean(focusedNode), row => row.child(btn("all-tasks", "All tasks", () => setShared("herdrTeams.focusNode", null))))
             .when(tab === "tasks", tEl =>
               tEl.when(nodes.length === 0, empty => empty.child(div().text_size(12).text_color(t.dim).child("No tasks/nodes in this team.")))
                 .children(
-                  nodes.map(node =>
+                  (focusedNode ? [focusedNode] : nodes).map(node =>
                     v_flex().id(`task-${node.id}`).p(10).rounded(8).bg(t.chrome).border(1).border_color(t.border).gap(6)
                       .child(
                         h_flex().items_center().justify_between().gap(6)
@@ -206,11 +215,12 @@ export default class TeamsDetail extends View {
                   .child(
                     h_flex().items_center().justify_between()
                       .child(div().text_size(12.5).text_color(t.foreground).child(`Workflow Revision: ${team.revision ?? 0}`))
-                      .when(templates().length > 0, el => el.child(btn("workflow-apply", "Apply Template", () => this.applyWorkflow(team))))
+                      .when(templates().length > 0, el => el.child(btn("workflow-apply", "Add workflow", () => this.applyWorkflow(team))))
                   )
                   .child(
                     v_flex().gap(4)
-                      .child(div().text_size(11).text_color(t.dim).child("Template:"))
+                      .child(Input.new(this.laneInput).h(30).bg(t.raised))
+                      .child(div().text_size(11).text_color(t.dim).child("Template"))
                       .child(
                         h_flex().gap(4).flex_wrap()
                           .children(
@@ -237,14 +247,14 @@ export default class TeamsDetail extends View {
               );
             })
             .when(tab === "members", mEl =>
-              mEl.when(members.length === 0, empty => empty.child(div().text_size(12).text_color(t.dim).child("Run the team to assign agents to ready steps.")))
+              mEl.when(!orderedMembers.length, empty => empty.child(div().text_size(12).text_color(t.dim).child("Apply a workflow to define agent roles.")))
                 .children(
-                  members.map(node =>
+                  orderedMembers.map(node =>
                     h_flex().id(`member-${node.id}`).p(10).rounded(8).bg(t.chrome).border(1).border_color(t.border).items_center().justify_between().gap(8)
                       .child(
                         v_flex().gap(2).min_w(0).flex_1()
                           .child(div().text_size(12.5).text_color(t.foreground).truncate().child(node.role || "member"))
-                          .child(div().text_size(12).child([node.route?.agent,node.route?.model].filter(Boolean).join(" · ")))
+                          .when(Boolean(node.route), el => el.child(div().text_size(12).child([node.route?.agent,node.route?.model].filter(Boolean).join(" · "))))
                           .child(div().text_size(11).text_color(t.dim).child([node.id,node.status,node.terminal,live.get(node.terminal)?.status].filter(Boolean).join(" · ")))
                       )
                       .child(

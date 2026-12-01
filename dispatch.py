@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import closing, contextmanager
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -78,13 +79,35 @@ def _git(cwd, *args):
 
 
 def _workspace(db, database_path, team, config, node, name):
+    lane = node.get("lane")
+    if lane and not node.get("race"):
+        # A lane keeps its checkout across stages, retries and scheduler restarts.
+        token = hashlib.sha256(json.dumps([team["id"], lane]).encode()).hexdigest()[:24]
+        directory = database_path.parent / "worktrees" / token
+        branch = "teams/" + token
+        if db.execute("SELECT 1 FROM dispatch_attempts WHERE cwd=? AND active=1", (str(directory),)).fetchone():
+            raise ValueError("Another agent is using this workflow worktree")
+        prior = db.execute("SELECT baseline FROM dispatch_attempts WHERE team=? AND cwd=? ORDER BY rowid LIMIT 1",
+                           (team["id"], str(directory))).fetchone()
+        if directory.exists():
+            registered = _git(team["cwd"], "worktree", "list", "--porcelain", "-z")
+            roots = {Path(item[9:]) for item in registered.split("\0") if item.startswith("worktree ")}
+            if directory.resolve() not in roots or _git(directory, "branch", "--show-current") != branch:
+                raise ValueError("Workflow checkout no longer matches its registered worktree")
+            return str(directory), prior[0] if prior else _git(directory, "rev-parse", "HEAD")
+        if prior:
+            raise ValueError("Workflow worktree is missing: " + str(directory))
+        baseline = _git(team["cwd"], "rev-parse", "--verify", "HEAD")
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        _git(team["cwd"], "worktree", "add", "-b", branch, str(directory), baseline)
+        return str(directory), baseline
     policy = node.get("workspace") or config.get("workspace", "shared")
     if policy not in ("shared", "worktree"):
         raise ValueError("workspace must be shared or worktree")
     if policy == "shared" and node["role"] != "independent" and not node.get("race"):
         return team["cwd"], None
     if node.get("race"):
-        race = json.dumps(["race", node["race"]], sort_keys=True)
+        race = json.dumps(["race", lane, node["race"]] if lane else ["race", node["race"]], sort_keys=True)
     elif node.get("workspace") == "worktree":
         race = json.dumps(["worktree", sorted(node.get("dependsOn", []))])
     else:
@@ -143,14 +166,21 @@ def _prompt(db, database_path, team, node, run):
             f"You may use workflow.get and workflow.apply through the same Teams CLI for teamId "
             f"{json.dumps(team['id'])}. Read the current revision first and preserve claimed node definitions. "
         )
+    integration = ""
+    if node["role"] == "pr-agent":
+        target = json.loads(team["config"]).get("targetBranch")
+        integration = (f" Integration target: {target or 'the repository default branch, subject to the team brief'}. "
+                       f"Review test evidence and the feature branch. Integrate verified commits into the "
+                       f"agreed target in {team['cwd']} using the repository's merge process. Preserve existing "
+                       "changes. Report blocked for conflicting changes or missing authorization. Report the merge SHA.")
     scope = {key: value for key, value in node.items() if key != "spec"}
     baseline = f" Workspace baseline commit: {run['baseline']}." if run["baseline"] else ""
     return (
         f"Work only on the node below as its {node['role']} for {team['title']} "
         f"(project {team['project']}, workflow revision {team['revision']}). "
-        f"Use only this workspace for changes: {run['cwd']}.{baseline} "
+        f"Your feature workspace is {run['cwd']}.{baseline} "
         "Do not dispatch other nodes, start other agents, or push.\n"
-        f"{planner}Node scope: {json.dumps(scope, ensure_ascii=True)}\n"
+        f"{integration} {planner}Node scope: {json.dumps(scope, ensure_ascii=True)}\n"
         f"Dependency reports: {json.dumps(dependencies, ensure_ascii=True)}\n"
         f"Upstream team handoffs: {json.dumps(upstream, ensure_ascii=True)}\n"
         f'For Teams CLI calls set HERDR_TEAMS_HOME to "{database_path.parent}". '
@@ -278,6 +308,15 @@ def dispatch(database_path, payload):
                 INSERT INTO dispatch_attempts (name, team, node, attempt, pool, agent, model, cwd, reason, baseline)
                 VALUES (:name, :team, :node, :attempt, :pool, :agent, :model, :cwd, :reason, :baseline)
             """, run)
+            parent = None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='managers'").fetchone():
+                manager = db.execute("SELECT terminal FROM managers WHERE team=?", (team_id,)).fetchone()
+                if manager:
+                    try:
+                        if _hc("get", "--json", manager["terminal"]).get("state") == "live":
+                            parent = manager["terminal"]
+                    except (ValueError, OSError, subprocess.SubprocessError):
+                        pass
             prompt = " ".join(_prompt(db, database_path, team, node, run).splitlines())
         else:
             route = None
@@ -290,7 +329,8 @@ def dispatch(database_path, payload):
         return _recover(database_path, run)
 
     try:
-        terminal = _hc("run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", cwd,
+        parent_args = ["--parent", parent, "--outlive-parent"] if parent else ["--no-parent"]
+        terminal = _hc("run", "--bg", "--json", *parent_args, "--name", name, "--cwd", cwd,
                        "--label", f"{_LABEL}={name}", "--", *route["argv"], prompt)
     except subprocess.CalledProcessError as error:
         try:

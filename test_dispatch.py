@@ -303,6 +303,24 @@ class DispatchTests(unittest.TestCase):
         subprocess.run(["git", "-C", self.cwd, "add", "tracked.txt"], check=True)
         self.git_commit("seed")
 
+    def test_feature_workflows_reuse_worktrees_within_lane_and_isolate_between_lanes(self):
+        self.init_git()
+        self.config["pools"]["main"]["max_concurrency"] = 4
+        self.team("feature-team", {"id": "design", "role": "architect", "lane": "A"},
+                  {"id": "build", "role": "developer", "lane": "A", "dependsOn": ["design"]},
+                  {"id": "variant", "role": "developer", "lane": "B"})
+        first = self.dispatch("feature-team", "design")
+        variant = self.dispatch("feature-team", "variant")
+        self.assertNotEqual(first["cwd"], variant["cwd"])
+        Path(first["cwd"], "handoff").write_text("design A")
+        self.workflow("node.report", "feature-team", "design", attempt=1, status="done", evidence="design validated")
+        self.tick()
+        work = self.node("feature-team", "build")
+        self.assertEqual(work["status"], "running")
+        launch = self.launches[-1]
+        self.assertEqual(launch[launch.index("--cwd") + 1], first["cwd"])
+        self.assertFalse(Path(variant["cwd"], "handoff").exists())
+
     def test_worktrees_isolate_independent_and_race_nodes_with_policy_override(self):
         self.init_git()
         self.config["pools"]["main"]["max_concurrency"] = 5

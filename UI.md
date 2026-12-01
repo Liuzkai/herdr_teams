@@ -2,16 +2,16 @@
 
 Herdr Desktop mods and selectable layout (`herdr-teams`) for managing teams, workflows, and native terminals.
 
-## Structure
+## Layout
 
-- `layouts/herdr-teams.json` — Separate selectable layout:
-  - **Left sidebar**: `teams-sidebar` (teams + intake), native `spaces`, native `agents`
-  - **Center**: `teams-tabs` (with upper-right Team toggle) + native terminal panes + `workspace-status`
-  - **Right panel**: `teams-detail` stack (`tasks`, `workflow`, `members`)
-- `mods/teams-sidebar/` — Lists teams and intake terminal, creates teams (`team.create`), starts intake (`intake.start`).
-- `mods/teams-detail/` — Displays selected team tasks, workflow, and members; supports `dispatch`, `workflow.apply`, and focusing node terminals.
-- `mods/teams-tabs/` — Tab bar with a Team button opening the tasks, workflow and members views.
-- `install.ps1` — Copies the layout, mods, and backend `.py` / `templates/` into `~/.config/herdr-app/data/herdr-teams` without modifying the active layout.
+The left sidebar shows Team, Assistant, team summaries, and the native Spaces and Agents lists.
+Team **+** opens the task and working folder form. Settings sets the shared Assistant folder.
+
+The center switches between Team Layout and terminals. Team Layout groups role cards by team and feature workflow.
+Select a card to inspect its task or open its live terminal. Select **Orchestrator** to open the team's leader.
+
+The right panel shows tasks, workflow templates and members for the selected team.
+Add named workflows to run features or variants in parallel.
 
 ## Install
 

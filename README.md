@@ -6,9 +6,12 @@ Herdr Desktop 的长期任务接收台和团队工作流 Mod，使用 Herdr Core
 
 在仓库根目录用 PowerShell 运行 `./install.ps1`，在 Herdr 的布局选择器中选择 `herdr-teams`。安装位置为 Herdr App 的 mods、layouts 和 data/herdr-teams。数据库、团队配置与用户记忆留在本机。
 
-1. 在项目的原生 Space 打开左栏 Intake，给出项目、目标和验收条件。接收台可以通过 CLI 创建 Team、动态编排 Workflow 和交接任务。也可以点击 **+ Team**，填写交付目标后点 **Create Team**。在右栏 **Workflow** 选 Delivery 或 Quick，点击 **Apply Template → Run Team**。Run Team 只推进当前团队。
-2. 在 Tasks 中派发单个就绪节点，点击 Focus 查看现场。运行下方 scheduler 命令可持续推进各 Team 的就绪节点。右栏显示状态、交付物和验收证据。
-3. 从同一入口重新进入接收台。保留的终端继续原对话。进程已结束时，新 Agent 可读取之前主动保存的用户决定、摘要和承诺。完整逐字聊天历史由所选 Agent 的会话能力决定。
+1. 左栏 **Team** 中的 **Assistant** 是公共助手。首次打开时在 Settings 选择工作目录。Assistant 从长期记忆恢复上下文，向各 Team 的 Orchestrator 转交需求。
+2. 点击 **Team → +**，填写任务和本地目录。新 Team 默认使用当前本地 Space 的目录。创建后打开该团队唯一的 Orchestrator。启动失败时，Team Layout 中的 **Orchestrator** 可重试或重连。
+3. **Team Layout** 同时显示各 Team 的工作流、进度、角色和最新汇报。点角色可查看终端或对应任务。顶部 **Terminals** 返回工作终端。
+4. Orchestrator 可以通过 CLI 编排工作流。也可点 Team，在右栏 **Workflow** 输入功能或方案名称，选模板并点 **Add workflow**。每次追加独立的一条，**Run Team** 推进就绪节点。Feature workflow 包含调研、架构、质疑、开发、审查、测试和 PR Agent。
+5. 具名功能工作流在派发时创建 Git 分支和 worktree。仓库须有初始提交。同一条工作流的阶段共用 checkout，不同功能可并行。旧工作流沿用已有的派发策略。PR Agent 按任务确认的目标集成代码并回报验证证据。
+6. 节点结果写入组长记忆，组长用 `orchestrator.report` 向 Assistant 归档汇报。Teams 界面每分钟检查待处理通知。助手或组长忙碌、离线时保留报告，空闲后提示读取和整理。
 
 ## 给 Agent 的命令接口
 
@@ -16,7 +19,12 @@ Herdr Desktop 的长期任务接收台和团队工作流 Mod，使用 Herdr Core
 
 ```powershell
 python teams.py snapshot
-python teams.py team.create '{"project":"<Herdr Space ID>","cwd":"D:/src/my-project","title":"验证导入耗时","template":"solo.json"}'
+python teams.py project.create '{"name":"My Project","cwd":"D:/src/my-project"}'
+python teams.py team.create '{"project":"<Project ID>","title":"验证导入耗时","template":"solo.json"}'
+python teams.py settings.update '{"intakeCwd":"D:/src/intake"}'
+python teams.py orchestrator.start '{"teamId":"<id>"}'
+python teams.py orchestrator.message '{"teamId":"<id>","body":"需求和验收条件"}'
+python teams.py orchestrator.report '{"teamId":"<id>","body":"结果与验证记录"}'
 python teams.py workflow.get '{"teamId":"<id>"}'
 python teams.py dispatch '{"teamId":"<id>","nodeId":"worker-1"}'
 python teams.py scheduler '{"once":true}'
@@ -25,13 +33,13 @@ python teams.py scheduler
 
 命令接受一个 JSON 参数，也可传 `-` 从 stdin 读取。成功写 JSON 到 stdout，错误写 stderr 并返回非零退出码。停止 scheduler 后可以再次启动；已启动的成员持有独立 Herdr 终端。使用 `team.link {"teamId":"下游","upstream":"上游"}` 添加前置团队。先创建团队和确定依赖再派工。
 
-`memory.add` 接收 scope、body 和 source；`memory.list` 按 scope 读取。接收台使用 intake，项目约定使用 project/<Space ID>，团队记录使用 Team ID。接收台应保存交接材料引用和决策摘要，避免把凭证写入记忆。
+`snapshot` 列出项目、团队和当前 Intake 设置。项目约定使用 `project/<Project ID>` 作为记忆 scope；接收台使用 `intake`，团队记录使用 Team ID。`memory.add` 接收 scope、body 和 source，`memory.list` 按 scope 读取。接收台应保存交接材料引用和决策摘要，避免把凭证写入记忆。
 
 [动态 Workflow 和节点报告](WORKFLOW.md) · [调度、恢复与隔离](DISPATCH.md) · [面板说明](UI.md)
 
 ## 配置路由
 
-全新安装时，Codex 池直接读取当前账户额度，使用 gpt-6.2-sol。Pi、CodeBuddy 和 Antigravity 的路由已预置，在各自的额度源接通后可参与派发。默认的 company-quota.json 和 antigravity-quota.json 使用 account 窗口，替换为实际账户的授权查询即可。Pi 和 CodeBuddy 默认指向同一公司额度池，若实际账户不同应分别配置。接收台默认也使用该模型。配置文件在 Herdr App 的 data/herdr-teams/config.json。顶层 intakeArgv 指定接收台启动命令，defaults 存放 pools、routes 等团队默认值，projects 以原生 Space ID 为键提供覆盖。team.create 的 config 可覆盖本团队设置。创建团队时保存快照，覆盖以顶层键为单位。配置中的文件和程序路径推荐使用绝对路径。
+全新安装时，Codex 池直接读取当前账户额度，使用 gpt-6.2-sol。Pi、CodeBuddy 和 Antigravity 的路由已预置，在各自的额度源接通后可参与派发。默认的 company-quota.json 和 antigravity-quota.json 使用 account 窗口，替换为实际账户的授权查询即可。Pi 和 CodeBuddy 默认指向同一公司额度池，若实际账户不同应分别配置。接收台默认也使用该模型。配置文件在 Herdr App 的 data/herdr-teams/config.json。顶层 intakeArgv 指定接收台启动命令，defaults 存放 pools、routes 等团队默认值，projects 以 Project ID 为键提供覆盖。旧项目保留原 Space ID。team.create 的 config 可覆盖本团队设置。创建团队时保存快照，覆盖以顶层键为单位。配置中的文件和程序路径推荐使用绝对路径。
 
 [额度来源、窗口和候选排序](QUOTAS.md) · [离线测试配置样例](config.example.json)
 
@@ -54,7 +62,7 @@ Herdr 原生账号和会话保留在用户的机器上。额度源命令和工�
 
 ## 每个 Agent 的首选模型与 20% 降档
 
-安装程序会在 `data/herdr-teams/config.json` 写入一份可编辑配置。修改 `defaults.modelPreferences` 可设置全局默认；项目可在 `projects.<Space ID>.modelPreferences` 覆盖。新建 Team 时保存配置快照，实际额度在每次派发前读取。以下是一个 Agent 的配置片段：
+安装程序会在 `data/herdr-teams/config.json` 写入一份可编辑配置。修改 `defaults.modelPreferences` 可设置全局默认；项目可在 `projects.<Project ID>.modelPreferences` 覆盖。新建 Team 时保存配置快照，实际额度在每次派发前读取。以下是一个 Agent 的配置片段：
 
 ```json
 {

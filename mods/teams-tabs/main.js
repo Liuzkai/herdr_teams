@@ -54,6 +54,7 @@ export default class TeamsTabs extends View {
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     if (selected !== this.selected || active !== this.selectedIndex) {
+      if (this.selected && selected && selected !== this.selected) run("layout.select", {stack:"team-display", child:"main"});
       this.selected = selected;
       this.selectedIndex = active;
       if (active >= 0) this.scroll.scroll_to_item(active);
@@ -77,7 +78,7 @@ export default class TeamsTabs extends View {
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
           if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });
-          else run("tab.select", { id: c.id });
+          else { run("layout.select", { stack: "team-display", child: "main" }); run("tab.select", { id: c.id }); }
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
@@ -114,6 +115,10 @@ export default class TeamsTabs extends View {
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .child(div().id("team-layout-toggle").px(9).py(5).rounded(5).bg(t.raised).text_size(12)
+        .on_mouse_down("left", stop).on_click(() => run("layout.select", {
+          stack: "team-display", child: find(root, "team-display")?.active === "team-board" ? "main" : "team-board"
+        })).child(find(root, "team-display")?.active === "team-board" ? "Terminals" : "Team Layout"))
       .child(panelButton(["tasks", "workflow", "members"].includes(body?.active) ? body.active : "tasks", "Team"))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))

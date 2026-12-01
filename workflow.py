@@ -7,12 +7,15 @@ import json
 
 _NODE_STATE = {"status", "attempt", "terminal", "outputs", "evidence", "progress", "history"}
 _OPERATIONS = {
-    "workflow.get", "workflow.apply", "node.claim", "node.report",
+    "workflow.get", "workflow.add", "workflow.apply", "node.claim", "node.report",
     "node.retry", "node.cancel",
 }
 
 
 def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS team_notices (
+        scope TEXT PRIMARY KEY, latest INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0,
+        retry_after INTEGER NOT NULL DEFAULT 0)""")
     db.execute("""CREATE TABLE IF NOT EXISTS nodes (
         team TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
         id TEXT NOT NULL,
@@ -108,6 +111,8 @@ def _graph(nodes):
             raise ValueError("nodes must be objects containing only definition fields")
         node_id = _text(node, "id")
         _text(node, "role")
+        if "lane" in node:
+            _text(node, "lane")
         if node_id in graph:
             raise ValueError(f"duplicate node: {node_id}")
         dependencies = node.get("dependsOn", [])
@@ -142,11 +147,16 @@ def _refresh(db, team):
                 db.execute("UPDATE nodes SET status=? WHERE team=? AND id=?", (status, team, row["id"]))
 
 
-def _apply(db, team, revision, payload):
+def _apply(db, team, revision, payload, append=False):
     request_id = _text(payload, "requestId")
     base = _integer(payload, "baseRevision", 0)
     graph = _graph(payload.get("nodes"))
     signature = _json({"baseRevision": base, "nodes": graph})
+    if append:
+        lane = _text(payload, "lane").strip()
+        if not graph:
+            raise ValueError("A workflow needs at least one node")
+        signature = _json({"append": lane, "baseRevision": base, "nodes": graph})
     previous = db.execute(
         "SELECT payload, revision FROM workflow_requests WHERE team=? AND id=?", (team, request_id)
     ).fetchone()
@@ -160,6 +170,17 @@ def _apply(db, team, revision, payload):
     current = {row["id"]: row for row in db.execute(
         "SELECT id, attempt, spec FROM nodes WHERE team=?", (team,)
     )}
+    if append:
+        combined = {key: json.loads(row["spec"]) for key, row in current.items()}
+        if any(node.get("lane") == lane for node in combined.values()):
+            raise ValueError("A workflow already uses this name")
+        for key, node in graph.items():
+            node_id = lane + "/" + key
+            if node_id in combined:
+                raise ValueError("Node ID already exists: " + node_id)
+            combined[node_id] = {**node, "id": node_id, "lane": lane,
+                                 "dependsOn": [lane + "/" + dep for dep in node["dependsOn"]]}
+        graph = combined
     specs = {node_id: _json(node) for node_id, node in graph.items()}
     for node_id, row in current.items():
         if row["attempt"] and specs.get(node_id) != row["spec"]:
@@ -193,6 +214,14 @@ def _node_view(db, row):
     return _node(row, attempts)
 
 
+def queue_notice(db, scope, body, source):
+    seq = db.execute("INSERT INTO memories(scope,body,source) VALUES(?,?,?)",
+                     (scope, body, source)).lastrowid
+    db.execute("""INSERT INTO team_notices(scope, latest) VALUES(?,?)
+        ON CONFLICT(scope) DO UPDATE SET latest=excluded.latest""", (scope, seq))
+    return seq
+
+
 def _report(db, row, payload):
     outcome = payload.get("status")
     if outcome not in ("done", "failed", "milestone", "blocked"):
@@ -214,6 +243,8 @@ def _report(db, row, payload):
         db.execute("UPDATE nodes SET status=?, outputs=?, evidence=? WHERE team=? AND id=?",
                    (outcome, outputs, evidence, team, node_id))
         _refresh(db, team)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='memories'").fetchone():
+            queue_notice(db, team, f"{node_id} attempt {attempt}: {outcome}. Evidence: {evidence}", "workflow")
     else:
         field = "milestone" if outcome == "milestone" else "reason"
         event = {"status": outcome, field: _text(payload, field), "outputs": outputs, "evidence": evidence}
@@ -282,8 +313,8 @@ def handle(db, op, payload):
 
     db.execute("SAVEPOINT workflow_operation")
     try:
-        if op == "workflow.apply":
-            result = _apply(db, team, revision, payload)
+        if op in ("workflow.apply", "workflow.add"):
+            result = _apply(db, team, revision, payload, append=op == "workflow.add")
         else:
             result = _change_node(db, op, team, payload)
     except Exception:

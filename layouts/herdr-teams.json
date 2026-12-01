@@ -20,7 +20,7 @@
       "id": "sidebar",
       "type": "column",
       "size": {
-        "px": 280
+        "px": 320
       },
       "min": 44,
       "max": 480,
@@ -46,9 +46,9 @@
               "id": "teams",
               "type": "block",
               "size": {
-                "weight": 1.2
+                "weight": 1.35
               },
-              "min": 110,
+              "min": 155,
               "content": {
                 "mod": "teams-sidebar"
               }
@@ -115,33 +115,50 @@
           "gap": 8,
           "children": [
             {
-              "id": "main",
-              "type": "block",
-              "content": {
-                "tab": "active",
-                "pane": {
-                  "gap": 8,
-                  "radius": 10,
-                  "background": "background",
-                  "lone": true,
-                  "border": {
-                    "width": 1,
-                    "color": "border"
-                  },
-                  "focus": {
-                    "width": 1,
-                    "color": "accent"
-                  },
-                  "header": {
-                    "content": {
-                      "mod": "pane"
-                    },
-                    "height": 30,
-                    "position": "top",
-                    "reveal": "always"
+              "id": "team-display",
+              "type": "stack",
+              "active": "team-board",
+              "children": [
+                {
+                  "id": "team-board",
+                  "type": "block",
+                  "content": {
+                    "mod": "teams-sidebar",
+                    "props": {
+                      "surface": "board"
+                    }
+                  }
+                },
+                {
+                  "id": "main",
+                  "type": "block",
+                  "content": {
+                    "tab": "active",
+                    "pane": {
+                      "gap": 8,
+                      "radius": 10,
+                      "background": "background",
+                      "lone": true,
+                      "border": {
+                        "width": 1,
+                        "color": "border"
+                      },
+                      "focus": {
+                        "width": 1,
+                        "color": "accent"
+                      },
+                      "header": {
+                        "content": {
+                          "mod": "pane"
+                        },
+                        "height": 30,
+                        "position": "top",
+                        "reveal": "always"
+                      }
+                    }
                   }
                 }
-              }
+              ]
             },
             {
               "id": "panel",

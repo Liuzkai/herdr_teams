@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "name": "Feature workflow",
+  "nodes": [
+    {
+      "id": "researcher",
+      "role": "researcher",
+      "lane": "Feature",
+      "dependsOn": [],
+      "instructions": "Investigate the feature requirements and relevant code."
+    },
+    {
+      "id": "architect",
+      "role": "architect",
+      "lane": "Feature",
+      "dependsOn": [
+        "researcher"
+      ],
+      "instructions": "Design the feature and define the interfaces."
+    },
+    {
+      "id": "critic",
+      "role": "critic",
+      "lane": "Feature",
+      "dependsOn": [
+        "architect"
+      ],
+      "instructions": "Review the design and resolve risks before implementation."
+    },
+    {
+      "id": "developer",
+      "role": "developer",
+      "lane": "Feature",
+      "dependsOn": [
+        "critic"
+      ],
+      "instructions": "Implement and commit the feature in this workflow checkout."
+    },
+    {
+      "id": "reviewer",
+      "role": "reviewer",
+      "lane": "Feature",
+      "dependsOn": [
+        "developer"
+      ],
+      "instructions": "Review the implementation against the team goal."
+    },
+    {
+      "id": "tester",
+      "role": "tester",
+      "lane": "Feature",
+      "dependsOn": [
+        "reviewer"
+      ],
+      "instructions": "Run acceptance tests and report verification evidence."
+    },
+    {
+      "id": "pr-agent",
+      "role": "pr-agent",
+      "lane": "Feature",
+      "dependsOn": [
+        "tester"
+      ],
+      "instructions": "Integrate the verified feature into the agreed target and report the merge result to the Orchestrator."
+    }
+  ]
+}
