@@ -1,10 +1,11 @@
 """SQLite workflow operations inside the caller's transaction."""
 
+from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 import json
 
 
-_NODE_STATE = {"status", "attempt", "terminal", "outputs", "evidence"}
+_NODE_STATE = {"status", "attempt", "terminal", "outputs", "evidence", "progress", "history"}
 _OPERATIONS = {
     "workflow.get", "workflow.apply", "node.claim", "node.report",
     "node.retry", "node.cancel",
@@ -31,6 +32,15 @@ def init(db):
         revision INTEGER NOT NULL,
         PRIMARY KEY (team, id)
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS node_attempts (
+        team TEXT NOT NULL,
+        node TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        progress TEXT NOT NULL DEFAULT '[]',
+        result TEXT,
+        PRIMARY KEY (team, node, attempt),
+        FOREIGN KEY (team, node) REFERENCES nodes(team, id) ON DELETE CASCADE
+    )""")
 
 
 def _json(value):
@@ -51,16 +61,41 @@ def _integer(data, key, minimum):
     return value
 
 
-def _node(row):
+def _has_evidence(value):
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return any(_has_evidence(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_evidence(item) for item in value)
+    return value is not None
+
+
+def _result(row):
     return {
-        **json.loads(row["spec"]),
-        "id": row["id"],
-        "role": row["role"],
         "status": row["status"],
         "attempt": row["attempt"],
         "terminal": row["terminal"],
         "outputs": json.loads(row["outputs"]) if row["outputs"] is not None else None,
         "evidence": json.loads(row["evidence"]) if row["evidence"] is not None else None,
+    }
+
+
+def _node(row, attempts):
+    progress = []
+    history = []
+    for attempt in attempts:
+        if attempt["result"] is not None:
+            history.append({**json.loads(attempt["result"]), "progress": json.loads(attempt["progress"])})
+        elif attempt["attempt"] == row["attempt"]:
+            progress = json.loads(attempt["progress"])
+    return {
+        **json.loads(row["spec"]),
+        "id": row["id"],
+        "role": row["role"],
+        **_result(row),
+        "progress": progress,
+        "history": history,
     }
 
 
@@ -151,6 +186,48 @@ def _read_node(db, team, node_id):
     return row
 
 
+def _node_view(db, row):
+    attempts = db.execute(
+        "SELECT * FROM node_attempts WHERE team=? AND node=? ORDER BY attempt", (row["team"], row["id"])
+    )
+    return _node(row, attempts)
+
+
+def _report(db, row, payload):
+    outcome = payload.get("status")
+    if outcome not in ("done", "failed", "milestone", "blocked"):
+        raise ValueError("report status must be done, failed, milestone, or blocked")
+    outputs = payload.get("outputs")
+    evidence = payload.get("evidence")
+    if outcome == "done" and (not isinstance(evidence, (str, list, dict)) or not _has_evidence(evidence)):
+        raise ValueError("done requires nonempty evidence")
+
+    team, node_id, attempt = row["team"], row["id"], row["attempt"]
+    if outcome in ("done", "failed"):
+        outputs, evidence = _json(outputs), _json(evidence)
+        if (row["status"], row["outputs"], row["evidence"]) == (outcome, outputs, evidence):
+            return
+    if row["status"] != "running":
+        raise ValueError(f"node is not running: {node_id}")
+
+    if outcome in ("done", "failed"):
+        db.execute("UPDATE nodes SET status=?, outputs=?, evidence=? WHERE team=? AND id=?",
+                   (outcome, outputs, evidence, team, node_id))
+        _refresh(db, team)
+    else:
+        field = "milestone" if outcome == "milestone" else "reason"
+        event = {"status": outcome, field: _text(payload, field), "outputs": outputs, "evidence": evidence}
+        record = db.execute(
+            "SELECT progress FROM node_attempts WHERE team=? AND node=? AND attempt=?", (team, node_id, attempt)
+        ).fetchone()
+        progress = json.loads(record["progress"]) if record else []
+        if not progress or _json(progress[-1]) != _json(event):
+            progress.append(event)
+            db.execute("""INSERT INTO node_attempts (team, node, attempt, progress) VALUES (?, ?, ?, ?)
+                ON CONFLICT(team, node, attempt) DO UPDATE SET progress=excluded.progress""",
+                (team, node_id, attempt, _json(progress)))
+
+
 def _change_node(db, op, team, payload):
     node_id = _text(payload, "nodeId")
     row = _read_node(db, team, node_id)
@@ -166,31 +243,24 @@ def _change_node(db, op, team, payload):
         db.execute("UPDATE nodes SET status='running', attempt=attempt+1 WHERE team=? AND id=?",
                    (team, node_id))
     elif op == "node.report":
-        outcome = payload.get("status")
-        if outcome not in ("done", "failed"):
-            raise ValueError("report status must be done or failed")
-        outputs = _json(payload.get("outputs"))
-        evidence = _json(payload.get("evidence"))
-        if (status, row["outputs"], row["evidence"]) == (outcome, outputs, evidence):
-            return _node(row)
-        if status != "running":
-            raise ValueError(f"node is not running: {node_id}")
-        db.execute("UPDATE nodes SET status=?, outputs=?, evidence=? WHERE team=? AND id=?",
-                   (outcome, outputs, evidence, team, node_id))
-        _refresh(db, team)
+        _report(db, row, payload)
     elif op == "node.retry":
         if status not in ("failed", "cancelled"):
             raise ValueError(f"node is not failed or cancelled: {node_id}")
+        if row["attempt"]:
+            db.execute("""INSERT INTO node_attempts (team, node, attempt, result) VALUES (?, ?, ?, ?)
+                ON CONFLICT(team, node, attempt) DO UPDATE SET result=excluded.result""",
+                (team, node_id, row["attempt"], _json(_result(row))))
         db.execute("""UPDATE nodes SET status='blocked', terminal=NULL, outputs=NULL, evidence=NULL
                       WHERE team=? AND id=?""", (team, node_id))
         _refresh(db, team)
     else:
         if status == "cancelled":
-            return _node(row)
+            return _node_view(db, row)
         if status not in ("ready", "blocked", "running"):
             raise ValueError(f"node cannot be cancelled: {node_id}")
         db.execute("UPDATE nodes SET status='cancelled' WHERE team=? AND id=?", (team, node_id))
-    return _node(_read_node(db, team, node_id))
+    return _node_view(db, _read_node(db, team, node_id))
 
 
 def handle(db, op, payload):
@@ -204,8 +274,11 @@ def handle(db, op, payload):
         raise ValueError(f"unknown team: {team}")
     revision = record["revision"]
     if op == "workflow.get":
+        attempts = defaultdict(list)
+        for attempt in db.execute("SELECT * FROM node_attempts WHERE team=? ORDER BY node, attempt", (team,)):
+            attempts[attempt["node"]].append(attempt)
         rows = db.execute("SELECT * FROM nodes WHERE team=? ORDER BY id", (team,))
-        return {"revision": revision, "nodes": [_node(row) for row in rows]}
+        return {"revision": revision, "nodes": [_node(row, attempts[row["id"]]) for row in rows]}
 
     db.execute("SAVEPOINT workflow_operation")
     try:
