@@ -1,0 +1,11 @@
+{
+  "captured_at": "2026-12-01T10:00:00Z",
+  "windows": {
+    "daily": {
+      "status": "exhausted",
+      "remaining": 0,
+      "limit": 100,
+      "resets_at": "2026-12-02T00:00:00Z"
+    }
+  }
+}
