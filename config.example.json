@@ -1,0 +1,120 @@
+{
+  "pools": {
+    "codex-main": {
+      "provider": "codex_app_server",
+      "windows": [
+        "5h",
+        "weekly"
+      ],
+      "max_concurrency": 2,
+      "max_snapshot_age_s": 900,
+      "source": {
+        "type": "file",
+        "path": "fixtures/quotas/codex-main.json"
+      }
+    },
+    "gemini-main": {
+      "provider": "gemini_cli",
+      "windows": [
+        "daily"
+      ],
+      "max_concurrency": 1,
+      "max_snapshot_age_s": 900,
+      "source": {
+        "type": "file",
+        "path": "fixtures/quotas/gemini-main.json"
+      }
+    },
+    "cc-switch-pool": {
+      "provider": "cc_switch",
+      "windows": [
+        "5h"
+      ],
+      "max_concurrency": 3,
+      "max_snapshot_age_s": 900,
+      "source": {
+        "type": "file",
+        "path": "fixtures/quotas/cc-switch-pool.json"
+      }
+    }
+  },
+  "routes": [
+    {
+      "name": "codex-high",
+      "agent": "codex",
+      "pool": "codex-main",
+      "model": "example-large",
+      "argv": [
+        "codex",
+        "exec",
+        "--model",
+        "{model}"
+      ],
+      "roles": [
+        "worker",
+        "reviewer"
+      ],
+      "difficulties": [
+        "high"
+      ],
+      "priority": 10
+    },
+    {
+      "name": "codex-standard",
+      "agent": "codex",
+      "pool": "codex-main",
+      "model": "example-small",
+      "argv": [
+        "codex",
+        "exec",
+        "--model",
+        "{model}"
+      ],
+      "roles": [
+        "worker"
+      ],
+      "difficulties": [
+        "low",
+        "medium"
+      ],
+      "priority": 20
+    },
+    {
+      "name": "gemini-worker",
+      "agent": "gemini",
+      "pool": "gemini-main",
+      "model": "example-large",
+      "argv": [
+        "gemini",
+        "--model",
+        "{model}"
+      ],
+      "roles": [
+        "worker",
+        "reviewer"
+      ],
+      "difficulties": [
+        "*"
+      ],
+      "priority": 30
+    },
+    {
+      "name": "claude-switch",
+      "agent": "claude",
+      "pool": "cc-switch-pool",
+      "model": "example-large",
+      "argv": [
+        "claude",
+        "--model",
+        "{model}"
+      ],
+      "roles": [
+        "worker"
+      ],
+      "difficulties": [
+        "*"
+      ],
+      "priority": 40
+    }
+  ]
+}

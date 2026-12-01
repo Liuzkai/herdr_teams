@@ -1,0 +1,11 @@
+{
+  "captured_at": "2026-12-01T09:30:00Z",
+  "windows": {
+    "5h": {
+      "status": "ok",
+      "remaining": 10,
+      "limit": 20,
+      "resets_at": "2026-12-01T12:00:00Z"
+    }
+  }
+}
