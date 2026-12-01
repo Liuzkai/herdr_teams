@@ -1,0 +1,7 @@
+{
+  "nodes": [
+    {"id": "planner", "role": "planner"},
+    {"id": "worker-1", "role": "worker", "dependsOn": ["planner"]},
+    {"id": "reviewer", "role": "reviewer", "dependsOn": ["worker-1"]}
+  ]
+}
