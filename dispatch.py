@@ -308,12 +308,12 @@ def dispatch(database_path, payload):
     return _reconcile(database_path, run, dict(terminal, state=terminal.get("state", "live")))
 
 
-def _tick(database_path, stopping):
+def _tick(database_path, stopping, team_id=None):
     results = {"dispatched": [], "recovered": [], "errors": []}
     with _transaction(database_path) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'nodes'").fetchone():
             return results
-        active = db.execute("SELECT * FROM dispatch_attempts WHERE active = 1 ORDER BY rowid").fetchall()
+        active = db.execute("SELECT * FROM dispatch_attempts WHERE active = 1 AND (? IS NULL OR team=?) ORDER BY rowid", (team_id,team_id)).fetchall()
     for run in active:
         if stopping.is_set():
             return results
@@ -321,14 +321,14 @@ def _tick(database_path, stopping):
     with _transaction(database_path) as db:
         ready = db.execute(f"""
             SELECT team, id FROM nodes
-            WHERE status = 'ready' AND team NOT IN (SELECT team FROM paused_teams)
+            WHERE status = 'ready' AND (? IS NULL OR team=?) AND team NOT IN (SELECT team FROM paused_teams)
               AND NOT EXISTS ({_UPSTREAM_PENDING.format(team='nodes.team')})
               AND NOT EXISTS (
                   SELECT 1 FROM dispatch_attempts AS active
                   WHERE active.team = nodes.team AND active.node = nodes.id AND active.active = 1
               )
             ORDER BY team, id
-        """).fetchall()
+        """, (team_id,team_id)).fetchall()
     for team, node in ready:
         if stopping.is_set():
             break
@@ -344,14 +344,20 @@ def _tick(database_path, stopping):
     return results
 
 
-async def _schedule(database_path, once, interval):
+async def _schedule(database_path, once, interval, team_id):
     previous_errors = None
     stopping = Event()
     try:
         while True:
-            result = await asyncio.to_thread(_tick, database_path, stopping)
+            result = await asyncio.to_thread(_tick, database_path, stopping, team_id)
             if once:
                 return result
+            if team_id is not None:
+                with _transaction(database_path) as db:
+                    active = db.execute("SELECT 1 FROM dispatch_attempts WHERE team=? AND active=1", (team_id,)).fetchone()
+                    work = db.execute("SELECT 1 FROM nodes WHERE team=? AND status IN ('ready','running')", (team_id,)).fetchone()
+                    if not active and not work:
+                        return result
             errors = result["errors"] + [
                 run for run in result["recovered"] + result["dispatched"]
                 if "error" in run or run["status"] == "unconfirmed"
@@ -375,6 +381,11 @@ def scheduler(database_path, payload):
     database_path = Path(database_path).resolve()
     database_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        return asyncio.run(_schedule(database_path, once, interval))
+        return asyncio.run(_schedule(database_path, once, interval, payload.get("teamId")))
     except KeyboardInterrupt:
         return {"stopped": True}
+
+
+if __name__ == "__main__":
+    database, team_id = sys.argv[1:]
+    scheduler(database, {"teamId":team_id})

@@ -95,7 +95,7 @@ def start_intake(p):
             prompt = (f"You are the long-term intake assistant outside all teams. Use Python CLI {ROOT / 'teams.py'} "
                       "with operation and JSON argument. Start with snapshot and memory.list for scope intake. "
                       "Persist user decisions, goals and open commitments via memory.add. Create a team per delivery, "
-                      "plan via workflow.apply, coordinate using team.link and dispatch. Read README.md, WORKFLOW.md "
+                      "plan via workflow.apply, call team.run with teamId to start its scoped scheduler; coordinate via team.link. Read README.md, WORKFLOW.md "
                       "and DISPATCH.md alongside the CLI for payloads. Summarize every handoff to intake memory.")
             terminal = hc("run", "--bg", "--name", "teams-intake", "--cwd", p["cwd"], "--", *argv, prompt)["address"]
         db.execute("INSERT OR REPLACE INTO intake VALUES(1,?)", (terminal,))
@@ -107,6 +107,23 @@ def run(op, p):
         raise ValueError("expected a JSON object")
     if op == "settings.defaults":
         return default_config()
+    if op == "team.run":
+        team = p["teamId"]
+        with transaction() as db:
+            row = db.execute("SELECT cwd FROM teams WHERE id=?", (team,)).fetchone()
+            if not row or not db.execute("SELECT 1 FROM nodes WHERE team=? AND status IN ('ready','running')", (team,)).fetchone():
+                raise ValueError("Apply a workflow with runnable nodes first")
+            if db.execute("SELECT 1 FROM paused_teams WHERE team=?", (team,)).fetchone():
+                raise ValueError("Resume the team before starting")
+            name = "team-run-" + team[:23]
+            try:
+                existing = hc("get", name)
+            except ValueError:
+                existing = {}
+            if existing.get("state") == "live":
+                return {"terminal":existing["address"]}
+            return hc("run","--bg","--no-parent","--name",name,"--cwd",row["cwd"],"--",sys.executable,
+                      str(ROOT / "dispatch.py"),str(DB),team)
     if op == "intake.start":
         return start_intake(p)
     if op == "dispatch":

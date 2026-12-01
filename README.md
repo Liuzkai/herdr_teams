@@ -6,7 +6,7 @@ Herdr Desktop 的长期任务接收台和团队工作流 Mod，使用 Herdr Core
 
 在仓库根目录用 PowerShell 运行 `./install.ps1`，在 Herdr 的布局选择器中选择 `herdr-teams`。安装位置为 Herdr App 的 mods、layouts 和 data/herdr-teams。数据库、团队配置与用户记忆留在本机。
 
-1. 在项目的原生 Space 打开左栏 Intake，给出项目、目标和验收条件。接收台可以通过 CLI 创建 Team、动态编排 Workflow 和交接任务。也可以点击 + Team，在右上角 Workflow 中应用模板。
+1. 在项目的原生 Space 打开左栏 Intake，给出项目、目标和验收条件。接收台可以通过 CLI 创建 Team、动态编排 Workflow 和交接任务。也可以点击 **+ Team**，填写交付目标后点 **Create Team**。在右栏 **Workflow** 选 Delivery 或 Quick，点击 **Apply Template → Run Team**。Run Team 只推进当前团队。
 2. 在 Tasks 中派发单个就绪节点，点击 Focus 查看现场。运行下方 scheduler 命令可持续推进各 Team 的就绪节点。右栏显示状态、交付物和验收证据。
 3. 从同一入口重新进入接收台。保留的终端继续原对话。进程已结束时，新 Agent 可读取之前主动保存的用户决定、摘要和承诺。完整逐字聊天历史由所选 Agent 的会话能力决定。
 

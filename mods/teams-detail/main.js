@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { appHome, exec, checking, spaces, panes, run, theme, shared, setShared } from "herdr";
+import { appHome, exec, checking, props, agents, spaces, panes, run, theme, shared, setShared } from "herdr";
 
 function teamsScript() {
   const base = appHome().replace(/[\\/]+$/, "");
@@ -36,6 +36,16 @@ export default class TeamsDetail extends View {
       setShared("herdrTeams.error", String(err?.message ?? err));
     } finally {
       setShared("herdrTeams.loading", false);
+    }
+  }
+
+  async startTeam(team) {
+    try {
+      const job = await callTeams("team.run", {teamId: team.id});
+      setShared("herdrTeams.runNotice", {team: team.id, terminal: job.terminal ?? job.address});
+      await this.refresh();
+    } catch (err) {
+      setShared("herdrTeams.error", String(err.message ?? err));
     }
   }
 
@@ -88,7 +98,7 @@ export default class TeamsDetail extends View {
 
   render() {
     const t = theme();
-    const tab = this.props?.tab ?? this.tab ?? "tasks";
+    const tab = props()?.tab ?? this.tab ?? "tasks";
     const snap = shared("herdrTeams.snapshot") ?? { teams: [], intake: null };
     const teams = snap.teams ?? [];
     const selectedId = shared("herdrTeams.selectedTeamId");
@@ -121,6 +131,9 @@ export default class TeamsDetail extends View {
     };
 
     const nodes = team?.nodes ?? [];
+    const live = new Map(agents().map(a => [a.address,a]));
+    const members = nodes.filter(n => n.terminal || n.route);
+    const notice = shared("herdrTeams.runNotice");
 
     return v_flex().size_full().min_h(0).bg(t.background).border(1).border_color(t.border).rounded(10).p(12).gap(10)
       .child(
@@ -134,6 +147,7 @@ export default class TeamsDetail extends View {
           )
           .child(
             h_flex().gap(4).items_center()
+              .when(Boolean(team && !team.paused && nodes.some(n => n.status === "ready")), el => el.child(btn("run-team", "Run Team", () => this.startTeam(team))))
               .when(Boolean(team), el => el.child(btn("pause-team", team.paused ? "Resume" : "Pause", () => this.pauseTeam(team))))
               .child(btn("detail-refresh", loading ? "..." : "↻", () => this.refresh()))
               .child(btn("detail-close", "✕", () => run("layout.hide", { id: "panel" })))
@@ -145,6 +159,7 @@ export default class TeamsDetail extends View {
           .child(subTab("workflow", "Workflow"))
           .child(subTab("members", "Members"))
       )
+      .when(Boolean(team && notice?.team === team.id && nodes.some(n => n.status === "ready" || n.status === "running")), el => el.child(div().text_size(11).text_color(t.dim).child("Team scheduler · " + notice.terminal)))
       .when(Boolean(error), el =>
         el.child(div().px(8).py(6).rounded(6).bg(t.raised).border(1).border_color(t.blocked).text_size(11.5).text_color(t.blocked).child(error))
       )
@@ -205,7 +220,7 @@ export default class TeamsDetail extends View {
                                 .bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted)
                                 .border(1).border_color(t.border)
                                 .hover(s => s.bg(t.hover))
-                                .on_click(() => { this.templateId = tpl.id; })
+                                .on_click((_e,cx) => { this.templateId = tpl.id; cx.notify(); })
                                 .child(tpl.label);
                             })
                           )
@@ -215,21 +230,22 @@ export default class TeamsDetail extends View {
                   .children(
                     nodes.map(node =>
                       h_flex().id(`wf-${node.id}`).px(8).py(5).rounded(6).bg(t.raised).items_center().justify_between()
-                        .child(div().text_size(12).text_color(t.foreground).child(`${node.role || node.id}`))
+                        .child(v_flex().flex_1().gap(3).child(div().text_size(12).child(node.id + " · " + node.role)).child(div().text_size(11).text_color(t.dim).child(node.dependsOn?.length ? "After: " + node.dependsOn.join(", ") : "Entry step")))
                         .child(div().text_size(11).text_color(statusTone(node.status)).child(node.status || "idle"))
                     )
                   )
               );
             })
             .when(tab === "members", mEl =>
-              mEl.when(nodes.length === 0, empty => empty.child(div().text_size(12).text_color(t.dim).child("No members in this team.")))
+              mEl.when(members.length === 0, empty => empty.child(div().text_size(12).text_color(t.dim).child("Run the team to assign agents to ready steps.")))
                 .children(
-                  nodes.map(node =>
+                  members.map(node =>
                     h_flex().id(`member-${node.id}`).p(10).rounded(8).bg(t.chrome).border(1).border_color(t.border).items_center().justify_between().gap(8)
                       .child(
                         v_flex().gap(2).min_w(0).flex_1()
                           .child(div().text_size(12.5).text_color(t.foreground).truncate().child(node.role || "member"))
-                          .child(div().text_size(11).text_color(t.dim).truncate().child(`${node.id} · ${node.status || "idle"}`))
+                          .child(div().text_size(12).child([node.route?.agent,node.route?.model].filter(Boolean).join(" · ")))
+                          .child(div().text_size(11).text_color(t.dim).child([node.id,node.status,node.terminal,live.get(node.terminal)?.status].filter(Boolean).join(" · ")))
                       )
                       .child(
                         h_flex().gap(4)

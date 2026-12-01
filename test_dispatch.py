@@ -91,6 +91,13 @@ class DispatchTests(unittest.TestCase):
     def dispatch(self, team, node, **extra):
         return dispatch.dispatch(self.database, {"teamId": team, "nodeId": node, **extra})
 
+    def test_team_scheduler_leaves_other_teams_queued(self):
+        for team in ("one","two"):
+            self.team(team, {"id":"first","role":"worker"})
+        tick = dispatch.scheduler(self.database, {"teamId":"two","once":True})
+        self.assertEqual(["two"], [r["teamId"] for r in tick["dispatched"]])
+        self.assertEqual("ready", self.node("one","first")["status"])
+
     def tick(self):
         return dispatch.scheduler(self.database, {"once": True})
 
