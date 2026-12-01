@@ -114,9 +114,7 @@ export default class TeamsTabs extends View {
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
-      .child(panelButton("tasks", "Tasks"))
-      .child(panelButton("workflow", "Workflow"))
-      .child(panelButton("members", "Members"))
+      .child(panelButton(["tasks", "workflow", "members"].includes(body?.active) ? body.active : "tasks", "Team"))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(w?.buttons, el => el

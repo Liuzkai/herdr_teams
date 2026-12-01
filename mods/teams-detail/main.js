@@ -17,34 +17,7 @@ async function callTeams(op, payload = {}) {
   return text ? JSON.parse(text) : null;
 }
 
-const WORKFLOW_TEMPLATES = [
-  {
-    id: "default",
-    label: "Planner → Worker → Reviewer",
-    nodes: [
-      { id: "planner", role: "planner" },
-      { id: "worker-1", role: "worker" },
-      { id: "reviewer", role: "reviewer" }
-    ]
-  },
-  {
-    id: "parallel",
-    label: "Planner → 2 Workers → Reviewer",
-    nodes: [
-      { id: "planner", role: "planner" },
-      { id: "worker-1", role: "worker" },
-      { id: "worker-2", role: "worker" },
-      { id: "reviewer", role: "reviewer" }
-    ]
-  },
-  {
-    id: "solo",
-    label: "Solo Worker",
-    nodes: [
-      { id: "worker-1", role: "worker" }
-    ]
-  }
-];
+function templates() { return shared("herdrTeams.snapshot")?.templates ?? []; }
 
 export default class TeamsDetail extends View {
   init(props) {
@@ -79,8 +52,8 @@ export default class TeamsDetail extends View {
   }
 
   async applyWorkflow(team) {
-    if (!team) return;
-    const tpl = WORKFLOW_TEMPLATES.find(x => x.id === this.templateId) ?? WORKFLOW_TEMPLATES[0];
+    if (!team || !templates().length) return;
+    const tpl = templates().find(x => x.id === this.templateId) ?? templates()[0];
     setShared("herdrTeams.loading", true);
     setShared("herdrTeams.error", null);
     try {
@@ -181,26 +154,33 @@ export default class TeamsDetail extends View {
                           .child(div().text_size(12.5).text_color(t.foreground).truncate().child(node.role || node.id))
                           .child(div().text_size(11).text_color(statusTone(node.status)).child(node.status || "idle"))
                       )
+                      .when(Boolean(node.route), el => el.child(div().text_size(11).text_color(t.dim).child([node.route.agent, node.route.model, node.route.pool].join(" · "))))
+                      .when(Boolean(node.instructions), el => el.child(div().text_size(12).child(node.instructions)))
+                      .when(Boolean(node.progress?.length), el => { const last = node.progress[node.progress.length-1]; return el.child(div().text_size(12).child(last.reason || last.milestone || last.status)); })
+                      .when(Boolean(node.route?.reason), el => el.child(div().text_size(11).text_color(t.dim).child(node.route.reason)))
+                      .when(Boolean(node.evidence), el => el.child(div().text_size(12).child("Evidence · " + JSON.stringify(node.evidence))))
+                      .when(Boolean(node.outputs), el => el.child(div().text_size(12).child("Output · " + JSON.stringify(node.outputs))))
+                      .when(Boolean(node.dependsOn?.length), el => el.child(div().text_size(11).text_color(t.dim).child("Depends on " + node.dependsOn.join(", "))))
                       .child(
                         h_flex().items_center().justify_between().gap(6)
                           .child(div().text_size(11).text_color(t.dim).truncate().child(`id: ${node.id}${node.terminal ? ` · ${node.terminal}` : ""}`))
                           .child(
                             h_flex().gap(4)
                               .when(Boolean(node.terminal), f => f.child(btn(`focus-${node.id}`, "Focus", () => this.focusTerminal(node.terminal))))
-                              .child(btn(`dispatch-${node.id}`, "Dispatch", () => this.dispatchNode(team.id, node.id)))
+                              .when(node.status === "ready", f => f.child(btn(`dispatch-${node.id}`, "Dispatch", () => this.dispatchNode(team.id, node.id))))
                           )
                       )
                   )
                 )
             )
             .when(tab === "workflow", wEl => {
-              const selectedTpl = WORKFLOW_TEMPLATES.find(x => x.id === this.templateId) ?? WORKFLOW_TEMPLATES[0];
+              const selectedTpl = templates().find(x => x.id === this.templateId) ?? templates()[0];
               return wEl.child(
                 v_flex().p(10).rounded(8).bg(t.chrome).border(1).border_color(t.border).gap(8)
                   .child(
                     h_flex().items_center().justify_between()
                       .child(div().text_size(12.5).text_color(t.foreground).child(`Workflow Revision: ${team.revision ?? 0}`))
-                      .child(btn("workflow-apply", "Apply Template", () => this.applyWorkflow(team)))
+                      .when(templates().length > 0, el => el.child(btn("workflow-apply", "Apply Template", () => this.applyWorkflow(team))))
                   )
                   .child(
                     v_flex().gap(4)
@@ -208,7 +188,7 @@ export default class TeamsDetail extends View {
                       .child(
                         h_flex().gap(4).flex_wrap()
                           .children(
-                            WORKFLOW_TEMPLATES.map(tpl => {
+                            templates().map(tpl => {
                               const on = tpl.id === selectedTpl.id;
                               return div().id(`tpl-${tpl.id}`).px(8).py(4).rounded(5).text_size(11)
                                 .bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted)
@@ -243,7 +223,7 @@ export default class TeamsDetail extends View {
                       .child(
                         h_flex().gap(4)
                           .when(Boolean(node.terminal), f => f.child(btn(`m-focus-${node.id}`, "Terminal", () => this.focusTerminal(node.terminal))))
-                          .child(btn(`m-dispatch-${node.id}`, "Dispatch", () => this.dispatchNode(team.id, node.id)))
+                          .when(node.status === "ready", f => f.child(btn(`m-dispatch-${node.id}`, "Dispatch", () => this.dispatchNode(team.id, node.id))))
                       )
                   )
                 )

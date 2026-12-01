@@ -11,7 +11,8 @@ from contextlib import contextmanager
 import workflow
 
 ROOT = Path(__file__).resolve().parent
-HOME = Path(os.environ.get("HERDR_TEAMS_HOME", Path.home() / ".config/herdr-teams"))
+APP_HOME = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config/herdr-app"))
+HOME = Path(os.environ.get("HERDR_TEAMS_HOME", APP_HOME / "data/herdr-teams"))
 DB = HOME / "teams.sqlite3"
 
 
@@ -37,9 +38,24 @@ def transaction():
         db.close()
 
 
+def default_config():
+    preferred = {"preferred":["glm-5.3-ioa","claude-sonnet-5.5","claude-opus-5.5"],
+                 "economy":["deepseek-v4.1-flash"], "economyAtPercent":20}
+    return {"intakeArgv":["codex","--no-daemon","-m","gpt-6.2-sol"],"projects":{},"defaults": {
+        "modelPreferences":{"codex":{"preferred":["gpt-6.2-sol"]},"pi":preferred,"codebuddy":preferred},
+        "pools": {"codex-local": {"provider":"codex_app_server","windows":["eligible"],"max_concurrency":1,
+            "source":{"type":"command","argv":[sys.executable,str(ROOT / "official_quota.py"),"codex"]}}},
+        "routes":[{"name":"codex","agent":"codex","model":"gpt-6.2-sol","pool":"codex-local",
+            "roles":["*"],"difficulties":["*"],"argv":["codex","--no-daemon","-m","{model}"]}]}}
+
+
 def config():
+    cfg = default_config()
     path = HOME / "config.json"
-    return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    if path.exists():
+        custom = json.loads(path.read_text(encoding="utf-8-sig"))
+        cfg = {**cfg, **custom, "defaults":{**cfg["defaults"], **custom.get("defaults",{})}}
+    return cfg
 
 
 def hc(*args):
@@ -59,7 +75,7 @@ def start_intake(p):
         if current.get("state") == "live":
             terminal = current["address"]
         else:
-            argv = config().get("intakeArgv", ["codex", "--no-daemon"])
+            argv = config().get("intakeArgv", ["codex", "--no-daemon", "-m", "gpt-6.2-sol"])
             prompt = (f"You are the long-term intake assistant outside all teams. Use Python CLI {ROOT / 'teams.py'} "
                       "with operation and JSON argument. Start with snapshot and memory.list for scope intake. "
                       "Persist user decisions, goals and open commitments via memory.add. Create a team per delivery, "
@@ -71,6 +87,10 @@ def start_intake(p):
 
 
 def run(op, p):
+    if not isinstance(p,dict):
+        raise ValueError("expected a JSON object")
+    if op == "settings.defaults":
+        return default_config()
     if op == "intake.start":
         return start_intake(p)
     if op == "dispatch":
@@ -109,7 +129,7 @@ def run(op, p):
                 "WITH RECURSIVE deps(id) AS (SELECT upstream FROM links WHERE team=? UNION SELECT l.upstream FROM links l JOIN deps ON l.team=deps.id) SELECT 1 FROM deps WHERE id=?",
                 (upstream,team)).fetchone():
                 raise ValueError("cyclic team dependency")
-            if db.execute("SELECT 1 FROM nodes WHERE team=? AND attempt IS NOT NULL AND attempt != 0 AND attempt != ''", (team,)).fetchone():
+            if db.execute("SELECT 1 FROM nodes WHERE team=? AND attempt > 0", (team,)).fetchone():
                 raise ValueError("add dependencies before first dispatch")
             db.execute("INSERT OR IGNORE INTO links VALUES(?,?)", (team,upstream))
             return {"teamId":team,"upstream":upstream}
@@ -118,10 +138,23 @@ def run(op, p):
             for record in db.execute("SELECT id,title,project,cwd,revision FROM teams ORDER BY rowid DESC"):
                 team = dict(record)
                 team.update(workflow.handle(db,"workflow.get",{"teamId":team["id"]}))
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='dispatch_attempts'").fetchone():
+                    attempts = {r["node"]:dict(r) for r in db.execute(
+                        "SELECT * FROM dispatch_attempts WHERE team=? ORDER BY attempt", (team["id"],))}
+                    for node in team["nodes"]:
+                        run_info = attempts.get(node["id"],{})
+                        if run_info.get("attempt") == node["attempt"]:
+                            node["route"] = {k:run_info[k] for k in ("agent","model","pool","reason","cwd") if k in run_info}
                 team["upstream"] = [r[0] for r in db.execute("SELECT upstream FROM links WHERE team=?", (team["id"],))]
                 teams.append(team)
             intake = db.execute("SELECT terminal FROM intake").fetchone()
-            return {"teams":teams,"intake":dict(intake) if intake else {}}
+            templates = {}
+            for folder in dict.fromkeys([ROOT / "templates", HOME / "templates"]):
+                for path in sorted(folder.glob("*.json")):
+                    spec = json.loads(path.read_text(encoding="utf-8-sig"))
+                    if "nodes" in spec:
+                        templates[path.name] = {"id":path.name,"label":spec.get("name",path.stem),"nodes":spec["nodes"]}
+            return {"teams":teams,"templates":list(templates.values()),"intake":dict(intake) if intake else {}}
         if op == "memory.add":
             body = p["body"].strip()
             if not body:

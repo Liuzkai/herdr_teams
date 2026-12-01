@@ -122,6 +122,21 @@ def validate_config(config: Any) -> Mapping[str, Any]:
     names: set[str] = set()
     for index, route in enumerate(routes):
         _validate_route(index, route, pools, names)
+    prefs = config.get("modelPreferences", {})
+    if not isinstance(prefs, Mapping):
+        raise ValueError("modelPreferences must map agent names to preferences")
+    for agent, pref in prefs.items():
+        if not isinstance(pref, Mapping):
+            raise ValueError(f"invalid preferences for {agent}")
+        _check_str_list(pref.get("preferred"), f"{agent}.preferred")
+        economy = pref.get("economy", [])
+        if economy != []:
+            _check_str_list(economy, f"{agent}.economy")
+        if set(pref["preferred"]).intersection(economy):
+            raise ValueError("preferred and economy models overlap")
+        threshold = pref.get("economyAtPercent", 20)
+        if not _is_number(threshold) or not 0 <= threshold <= 20:
+            raise ValueError("economyAtPercent must be between 0 and 20")
     return config
 
 
@@ -265,7 +280,22 @@ def evaluate_pool(name: str, pool: Mapping[str, Any], fetched: Any, now: dt.date
         else:
             statuses[window] = window_status(reported[window], now)
     captured_text = captured.isoformat() if captured is not None else None
-    return _pool_result(name, pool, statuses, captured_text, None)
+    result = _pool_result(name, pool, statuses, captured_text, None)
+    percentages = []
+    for key in windows:
+        entry = reported.get(key) or {}
+        if statuses[key] == EXHAUSTED:
+            percentages.append(0)
+        elif statuses[key] == OK:
+            remaining = entry.get("remaining")
+            if _is_number(remaining):
+                if entry.get("unit") == "percent" and 0 <= remaining <= 100:
+                    percentages.append(remaining)
+                elif _is_number(entry.get("limit")) and 0 <= remaining <= entry["limit"] and entry["limit"] > 0:
+                    percentages.append(remaining * 100 / entry["limit"])
+    result["remainingPercent"] = min(percentages) if percentages and all(
+        status in (OK, EXHAUSTED) for status in statuses.values()) else None
+    return result
 
 
 def _pool_result(name: str, pool: Mapping[str, Any], statuses: dict[str, str],
@@ -286,13 +316,13 @@ def evaluate_pools(config: Any, *, now: dt.datetime | None = None,
                    names: Iterable[str] | None = None) -> dict[str, dict[str, Any]]:
     """Evaluate pools. Fetches snapshots through bridges unless snapshots is given."""
     validate_config(config)
-    now = _resolve_now(now)
     selected = list(config["pools"]) if names is None else list(names)
     unknown = [name for name in selected if name not in config["pools"]]
     if unknown:
         raise ValueError(f"unknown pool(s): {', '.join(map(str, unknown))}")
     if snapshots is None:
         snapshots = collect_snapshots(config, selected)
+    now = _resolve_now(now)
     return {name: evaluate_pool(name, config["pools"][name], snapshots.get(name), now)
             for name in selected}
 
@@ -404,7 +434,6 @@ def select_route(config: Any, role: str, difficulty: str, occupied: Mapping[str,
     if not isinstance(difficulty, str) or not difficulty:
         raise ValueError("difficulty must be a non-empty string")
     active_counts = _validate_occupied(occupied, config["pools"])
-    now = _resolve_now(now)
 
     candidates = sorted(
         (route for route in config["routes"] if _route_matches(route, role, difficulty)),
@@ -415,7 +444,30 @@ def select_route(config: Any, role: str, difficulty: str, occupied: Mapping[str,
 
     needed = {route["pool"] for route in candidates}
     states = evaluate_pools(config, now=now, snapshots=snapshots, names=needed)
+    preferences = config.get("modelPreferences", {})
     rejected: list[str] = []
+    ranked = []
+    for route in candidates:
+        agent, model = route["agent"], route["model"]
+        pref = preferences.get(agent)
+        if not pref:
+            ranked.append((0, 0, route))
+            continue
+        preferred = pref["preferred"]
+        economy = pref.get("economy", [])
+        if model in economy:
+            levels = [states[r["pool"]].get("remainingPercent") for r in candidates
+                      if r["agent"] == agent and r["model"] in preferred]
+            if not levels or any(x is None or x > pref.get("economyAtPercent", 20) for x in levels):
+                rejected.append(f"{route['name']}: preferred pool above threshold or unmeasured")
+                continue
+            ranked.append((-1, economy.index(model), route))
+        elif model in preferred:
+            ranked.append((0, preferred.index(model), route))
+        else:
+            rejected.append(f"{route['name']}: model outside configured preferences")
+    candidates = [item[2] for item in sorted(ranked, key=lambda item: item[:2])]
+
     for route in candidates:
         pool_name = route["pool"]
         state = states[pool_name]

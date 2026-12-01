@@ -64,11 +64,11 @@ export default class TeamsSidebar extends View {
 
   async createTeam() {
     const activeSpace = spaces().find(s => s.active) ?? spaces()[0];
-    if (activeSpace.machine) {
+    if (!activeSpace || activeSpace.machine) {
       setShared("herdrTeams.error", "Remote spaces are not supported yet");
       return;
     }
-    const activePane = panes().find(p => p.focused && p.cwd) ?? panes().find(p => p.cwd);
+    const activePane = panes().find(p => p.space === activeSpace?.id && p.focused && p.cwd);
     const cwd = activePane?.cwd || activeSpace.folder || "";
     const count = (shared("herdrTeams.snapshot")?.teams?.length ?? 0) + 1;
     const title = `${activeSpace.name || "Team"} #${count}`;
@@ -98,7 +98,7 @@ export default class TeamsSidebar extends View {
       setShared("herdrTeams.error", "Remote spaces are not supported yet");
       return;
     }
-    const activePane = panes().find(p => p.focused && p.cwd) ?? panes().find(p => p.cwd);
+    const activePane = panes().find(p => p.space === activeSpace?.id && p.focused && p.cwd);
     const cwd = activePane?.cwd || activeSpace?.folder || "";
     setShared("herdrTeams.loading", true);
     setShared("herdrTeams.error", null);
@@ -135,7 +135,7 @@ export default class TeamsSidebar extends View {
         .on_click(onClick)
         .child(label);
 
-    const teams = snap.teams ?? [];
+    const teams = [...(snap.teams ?? [])].sort((a,b) => a.project.localeCompare(b.project));
     const intake = snap.intake;
 
     return v_flex().size_full().min_h(0).bg(t.chrome).px(8).py(6).gap(6)
@@ -167,11 +167,13 @@ export default class TeamsSidebar extends View {
             el.child(div().px(6).py(8).text_size(12).text_color(t.dim).child("No teams yet. Click + Team."))
           )
           .children(
-            teams.map(team => {
+            teams.map((team, index) => {
               const active = team.id === selectedId;
               const nodes = team.nodes ?? [];
               const projName = spaceMap.get(team.project) ?? team.project ?? "local";
-              return v_flex().id(`team-${team.id}`).px(8).py(6).rounded(6).gap(2)
+              return v_flex().gap(3)
+                .when(index === 0 || teams[index-1].project !== team.project, el => el.child(div().pt(4).text_size(11).text_color(t.muted).child(projName)))
+                .child(v_flex().id(`team-${team.id}`).px(8).py(6).rounded(6).gap(2)
                 .bg(active ? t.selected : t.chrome)
                 .border(1).border_color(active ? t.border : t.chrome)
                 .hover(s => s.bg(active ? t.selected : t.hover))
@@ -186,9 +188,9 @@ export default class TeamsSidebar extends View {
                 )
                 .child(
                   h_flex().items_center().justify_between().gap(6)
-                    .child(div().text_size(11).text_color(t.dim).truncate().child(projName))
-                    .child(div().text_size(11).text_color(t.dim).child(`${nodes.length} nodes`))
-                );
+                    .child(div().text_size(11).text_color(t.dim).truncate().child(nodes.find(n => n.status === "running")?.role ?? ""))
+                    .child(div().text_size(11).text_color(t.dim).child(`${nodes.filter(n => ["succeeded","done","completed"].includes(n.status)).length}/${nodes.length} complete`))
+                ));
             })
           )
       );

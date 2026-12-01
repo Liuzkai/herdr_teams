@@ -19,14 +19,14 @@ foreach ($modName in @("teams-sidebar", "teams-detail", "teams-tabs")) {
     $src = Join-Path $RepoRoot "mods\$modName"
     $dst = Join-Path $ModsDest $modName
     New-Item -ItemType Directory -Force -Path $dst | Out-Null
-    Get-ChildItem -Path $src -File | ForEach-Object {
+    Get-ChildItem -Path $src -File -Include *.js,mod.json -Recurse | ForEach-Object {
         Copy-Item -Force $_.FullName (Join-Path $dst $_.Name)
     }
 }
 
 # Copy backend .py, .md guides, and templates if present (no recursive deletes)
 foreach ($ext in @("*.py", "*.md")) {
-    Get-ChildItem -Path $RepoRoot -Filter $ext -File -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-ChildItem -Path $RepoRoot -Filter $ext -File -ErrorAction SilentlyContinue | Where-Object Name -NotLike "test_*" | ForEach-Object {
         Copy-Item -Force $_.FullName (Join-Path $DataDest $_.Name)
     }
 }
@@ -37,6 +37,13 @@ if (Test-Path $TemplatesSrc) {
     Get-ChildItem -Path $TemplatesSrc -File | ForEach-Object {
         Copy-Item -Force $_.FullName (Join-Path $TemplatesDst $_.Name)
     }
+}
+
+$configPath = Join-Path $DataDest "config.json"
+if (-not (Test-Path -LiteralPath $configPath)) {
+    $defaults = python (Join-Path $DataDest "teams.py") settings.defaults
+    if ($LASTEXITCODE -ne 0) { throw "Unable to initialize Teams settings" }
+    $defaults | ConvertFrom-Json | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 -LiteralPath $configPath
 }
 
 Write-Host "Installed HerdrTeams UI to $HerdrHome"

@@ -1,3 +1,5 @@
 .workers/
 __pycache__/
 *.pyc
+mods/*/gpui-kit.d.ts
+mods/*/jsconfig.json
