@@ -13,8 +13,8 @@ recover them. For a single pass, run `python teams.py scheduler -` with
 `{"once": true}` on stdin. A single pass returns `dispatched`, `recovered` and
 `errors`. Set `interval` to a positive number of seconds to change the loop delay.
 
-Both manual dispatch and the scheduler wait for every node in each linked
-upstream team to reach `done`. Add links with `team.link` before the downstream
+Both manual dispatch and the scheduler wait for each linked upstream team to
+have at least one node and for every node to reach `done`. Add links with `team.link` before the downstream
 team starts work. Workflow dependencies within a team are managed by the
 workflow graph. A failed or cancelled upstream node keeps downstream work waiting.
 
@@ -26,6 +26,7 @@ to `medium`, and manual dispatch accepts a `difficulty` override. A pool name
 identifies the same capacity across teams sharing the database. Dispatch claims
 the node and reserves a pool slot in one SQLite transaction before running Herdr.
 When no route is eligible, the node stays ready and the scheduler can try again.
+The attempt record includes the quota selector's reason.
 
 Ordinary nodes use the team's Git checkout or directory. A node can set
 `"workspace": "worktree"` or `"workspace": "shared"`. The team config can set
@@ -35,15 +36,24 @@ Set `"race": "comparison-name"` on each candidate to isolate it from the other
 candidates. The workspace setting controls isolation. Dependencies and acceptance
 of the resulting work follow the workflow you define.
 
-Each isolated worktree starts at the team's current committed `HEAD` and uses
-a detached checkout under `HERDR_TEAMS_HOME/worktrees/<terminalName>`. Use a Git
+Worktrees use detached checkouts under `HERDR_TEAMS_HOME/worktrees/<terminalName>`.
+The first contender pins the team's committed `HEAD` for the race. Contenders
+sharing a `race` value use the same commit, including on retry. Nodes with explicit
+`workspace: worktree` and identical dependencies also share a baseline, as in
+the race template. Other isolated nodes use the committed `HEAD` at dispatch.
+Dispatch records the baseline commit on each worktree attempt. Use a Git
 repository with an initial commit for isolated nodes. The worktrees are kept
 after completion or cancellation so you can inspect changes and collect commits.
 Include a commit SHA in the report for work that should be integrated elsewhere.
 
 ## Reports, cancellation and recovery
 
-A worker receives its node definition, workspace, and exact attempt identifiers.
+A worker receives its node definition, workspace, exact database and attempt
+identifiers, outputs and evidence from direct dependency nodes, and handoffs
+from linked teams. A handoff contains completed upstream node reports and any
+memory recorded under the upstream team ID. Planners may use `workflow.apply`
+on their own team after reading the current revision and must preserve claimed
+node definitions.
 It reports with `python teams.py node.report -` and JSON on stdin, for example
 
 ```json
@@ -57,14 +67,19 @@ It reports with `python teams.py node.report -` and JSON on stdin, for example
 }
 ```
 
-Use `failed` for an unsuccessful attempt. The scheduler releases capacity when
+Use `failed` for an unsuccessful attempt and include nonempty evidence with `done`.
+For interim progress, send `milestone` with a `milestone` string or `blocked`
+with a `reason` string. These reports leave the attempt running.
+The scheduler releases capacity when
 it reconciles a report or a stopped terminal. A terminal that exits without a
 report becomes a failed attempt, and `node.retry` makes it eligible again.
 `node.cancel` changes the workflow state and the next recovery pass stops the
 terminal owned by that attempt. Retrying a cancelled node waits for that
 terminal to stop before it can launch again.
 
-If dispatch returns `unconfirmed`, it keeps the reservation and looks up the
+If Herdr confirms a `spawn_failed` error, dispatch marks the attempt failed and
+releases the reservation. A timeout or other uncertain launch result keeps the
+reservation. If dispatch returns `unconfirmed`, it looks up the
 same attempt by its unique Herdr name and label. Repeating dispatch for the
 node or running the scheduler recovers the terminal if Herdr has its record.
 If Herdr reports a prompt delivery failure, inspect the named terminal before
