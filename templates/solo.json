@@ -1,0 +1,5 @@
+{
+  "nodes": [
+    {"id": "worker-1", "role": "worker"}
+  ]
+}
